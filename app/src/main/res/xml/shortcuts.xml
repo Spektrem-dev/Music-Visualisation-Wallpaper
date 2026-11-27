@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="use_aurora"
+        android:enabled="true"
+        android:shortcutShortLabel="@string/shortcut_aurora"
+        android:shortcutLongLabel="@string/shortcut_aurora">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.example.spectrum"
+            android:targetClass="com.example.spectrum.SetupActivity">
+            <extra android:name="target" android:value="aurora" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="use_spectrum"
+        android:enabled="true"
+        android:shortcutShortLabel="@string/shortcut_spectrum"
+        android:shortcutLongLabel="@string/shortcut_spectrum">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.example.spectrum"
+            android:targetClass="com.example.spectrum.SetupActivity">
+            <extra android:name="target" android:value="spectrum" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="aurora_settings"
+        android:enabled="true"
+        android:shortcutShortLabel="@string/shortcut_aurora_settings"
+        android:shortcutLongLabel="@string/shortcut_aurora_settings">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.example.spectrum"
+            android:targetClass="com.example.spectrum.RoyalSettingsActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="audio_test"
+        android:enabled="true"
+        android:shortcutShortLabel="@string/audio_test_short"
+        android:shortcutLongLabel="@string/audio_test_title">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.example.spectrum"
+            android:targetClass="com.example.spectrum.DiagnosticsActivity" />
+    </shortcut>
+</shortcuts>

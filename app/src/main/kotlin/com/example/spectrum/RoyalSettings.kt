@@ -37,16 +37,17 @@ object RoyalSettings {
         val brightPct: Int = 100,
         val idleSpeedPct: Int = 25,
         val idleBrightPct: Int = 65,
-        val syncMs: Int = 0
+        val syncMs: Int = 0,
+        val effectMap: String = EffectMap.DEFAULT_STRING
     ) {
-        /** The 13 values that make up a "look" (everything except frame rate and picture quality). */
+        /** The 13 values that make up a "look" (everything except frame rate, picture quality, sync delay, and effects). */
         fun look() = listOf(
             bassPct, midPct, trebPct, punchPct, waveSpeedPct, loudPct, motionPct,
             trailsPct, glowPct, mirrorPct, brightPct, idleSpeedPct, idleBrightPct
         )
 
-        /** Same look values as [other], keeping this one's frame rate and quality. */
-        fun withLookOf(other: Settings) = other.copy(fps = fps, quality = quality, syncMs = syncMs)
+        /** Same look values as [other], keeping this one's frame rate, quality, sync delay, and instrument effects. */
+        fun withLookOf(other: Settings) = other.copy(fps = fps, quality = quality, syncMs = syncMs, effectMap = effectMap)
     }
 
     /** Fraction of the screen resolution the wallpaper surface is rendered at (the system scales it up). */
@@ -81,7 +82,8 @@ object RoyalSettings {
             brightPct = p.getInt("bright", d.brightPct).coerceIn(20, 200),
             idleSpeedPct = p.getInt("idle_speed", d.idleSpeedPct).coerceIn(0, 100),
             idleBrightPct = p.getInt("idle_bright", d.idleBrightPct).coerceIn(5, 100),
-            syncMs = p.getInt("sync", d.syncMs).coerceIn(0, 400)
+            syncMs = p.getInt("sync", d.syncMs).coerceIn(0, 400),
+            effectMap = p.getString("effects", d.effectMap) ?: d.effectMap
         )
     }
 
@@ -94,11 +96,20 @@ object RoyalSettings {
             .putInt("glow", s.glowPct).putInt("mirror", s.mirrorPct).putInt("bright", s.brightPct)
             .putInt("idle_speed", s.idleSpeedPct).putInt("idle_bright", s.idleBrightPct)
             .putInt("sync", s.syncMs)
+            .putString("effects", s.effectMap)
             .apply()
     }
 
-    /** Back to the defaults; the sync delay is a measurement of the person's earbuds or speaker, so it is kept. */
-    fun reset(context: Context) = write(context, Settings(syncMs = read(context).syncMs))
+    /** Back to the defaults; sync delay and instrument effect mappings are kept. */
+    fun reset(context: Context) {
+        val prev = read(context)
+        write(context, Settings(syncMs = prev.syncMs, effectMap = prev.effectMap))
+    }
+
+    /** Clears all instrument effect mappings without changing any look setting. */
+    fun clearEffects(context: Context) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString("effects", "").apply()
+    }
 
     // ---- the "Custom" slot: the user's own look, kept while the presets are tried ----
 

@@ -9,22 +9,25 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
-import android.widget.LinearLayout
+import android.view.View
+import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
 
 /**
- * Help & diagnostics: audio access and a quick audio test, what to do if the Royal wallpaper crashes, the
- * crash fallbacks and the log (so a problem can be reported by pasting it).
+ * Help & diagnostics: audio access and a quick audio test, what to do if the Aurora wallpaper crashes,
+ * active effect status, crash fallbacks, and the copyable log.
  */
 class HelpActivity : Activity() {
 
     private lateinit var audioStatus: TextView
     private lateinit var audioResult: TextView
+    private lateinit var allowButton: Button
     private lateinit var effects: TextView
     private lateinit var logView: TextView
     private val handler = Handler(Looper.getMainLooper())
@@ -32,17 +35,19 @@ class HelpActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         RoyalLog.init(this)
-        screen("Help & diagnostics", "If something does not work, start here") {
+        val versionText = appVersionSummary()
+        screen("Help & diagnostics", "Prysm $versionText · Troubleshooting & logs") {
             add(sectionTitle("Audio"), 4)
             val audio = card()
-            audioStatus = label("", 14f)
+            audioStatus = label("", 14f, bold = true)
             audio.addView(audioStatus)
-            audioResult = label("", 13f, Ui.MUTED)
+            audioResult = label("Tap Test audio while music is playing to confirm Visualizer capture works.", 13f, Ui.MUTED)
             audio.add(audioResult, 6)
-            audio.add(primaryButton("Allow audio access", Ui.ACCENT) {
+            allowButton = primaryButton("Allow audio access", Ui.WARN) {
                 requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
-            }, 12)
-            audio.add(secondaryButton("Test audio (play music first)") { testAudio() }, 8)
+            }
+            audio.add(allowButton, 12)
+            audio.add(primaryButton("Test audio (play music first)", Ui.ACCENT) { testAudio() }, 10)
             audio.add(secondaryButton("Open the app's system settings") {
                 startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
             }, 8)
@@ -77,11 +82,30 @@ class HelpActivity : Activity() {
         if (::audioStatus.isInitialized) refresh()
     }
 
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        super.onDestroy()
+    }
+
+    private fun appVersionSummary(): String = try {
+        val info = packageManager.getPackageInfo(packageName, 0)
+        val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
+        "v${info.versionName ?: "?"} ($code)"
+    } catch (ignored: Exception) {
+        "v?"
+    }
+
     private fun refresh() {
         val ok = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        audioStatus.text = if (ok) "Audio access: allowed" else "Audio access: NOT allowed. The wallpapers only show their quiet look."
+        audioStatus.text = if (ok) "Audio access: allowed" else "Audio access: NOT allowed (quiet idle mode only)"
+        audioStatus.setTextColor(if (ok) Ui.ACCENT else Ui.WARN)
+        allowButton.visibility = if (ok) View.GONE else View.VISIBLE
+
         val stage = RoyalLog.lastCrashStage()
-        effects.text = "Effects switched off after a crash: " + RoyalLog.disabledList() +
+        val fxCount = EffectMap.parse(RoyalSettings.read(this).effectMap).entries.size
+        val fxLine = if (fxCount == 0) "Instrument effects: none assigned (v2.6 mode)" else "Instrument effects: $fxCount assigned"
+        effects.text = fxLine +
+            "\nEffects switched off after a crash: " + RoyalLog.disabledList() +
             (if (stage.isNotEmpty()) "\nLast crash was in stage \"$stage\"" + (if (RoyalLog.crashPending()) " (Aurora is paused, switch to it again to retry)" else "") else "")
         logView.text = RoyalLog.read().takeLast(3500)
     }
@@ -97,6 +121,7 @@ class HelpActivity : Activity() {
             repeat(10) { if (capture.poll() != null) got = true }
             val result = if (got) "Audio data received." else "No audio data (play music, then try again)."
             audioResult.text = "$result\nStatus: ${capture.status}\nSampling rate: ${capture.samplingRateHz} Hz"
+            audioResult.setTextColor(if (got) Ui.ACCENT else Ui.WARN)
             capture.release()
         }, 700L)
     }

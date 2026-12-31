@@ -73,6 +73,13 @@ class RoyalRenderer {
         preset.punch = punch; preset.flow = flow; preset.waveSpeed = waveSpeed; preset.loudCap = loudCap
     }
 
+    /** Phase B CPU instrument multipliers (1.0 = exact original preset). */
+    fun setInstrumentMultipliers(warpMul: Double, waveSizeMul: Double, waveAmountMul: Double) {
+        preset.warpMul = warpMul
+        preset.waveSizeMul = waveSizeMul
+        preset.waveAmountMul = waveAmountMul
+    }
+
     private var lastScale = 0f
     private var traced = 0
     private fun mark(stage: String) { if (traced < TRACE_FRAMES) RoyalLog.stage(stage, traced) }
@@ -94,6 +101,30 @@ class RoyalRenderer {
     private var blurVProg = 0
     private var colorProg = 0
     private var compProg = 0
+    private var compFxProg = 0
+    private var compFxFailed = false
+    private var uFxMain = -1
+    private var uFxBlur3 = -1
+    private var uFxMirror = -1
+    private var uFxGlow = -1
+    private var uFxBright = -1
+    private var uFxXf = -1
+    private var uFxWide = -1
+    private var uFxCol = -1
+    private var uFxAdd = -1
+    private var compPhaseDProg = 0
+    private var compPhaseDFailed = false
+    private var uDMain = -1
+    private var uDBlur3 = -1
+    private var uDMirror = -1
+    private var uDGlow = -1
+    private var uDBright = -1
+    private var uDXf = -1
+    private var uDWide = -1
+    private var uDCol = -1
+    private var uDAdd = -1
+    private var uDParams1 = -1
+    private var uDParams2 = -1
 
     private fun fb(n: Int) = ByteBuffer.allocateDirect(n * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
 
@@ -244,7 +275,7 @@ class RoyalRenderer {
     // ------------------------------------------------------------------------------------------
     private var audioRef: MilkAudio = MilkAudio()
 
-    fun draw(audio: MilkAudio, lv: Levels, time: Double) {
+    fun draw(audio: MilkAudio, lv: Levels, time: Double, fx: EffectMixer.Output? = null) {
         if (texX == 0) return
         audioRef = audio
         mark("frame")
@@ -287,21 +318,60 @@ class RoyalRenderer {
         mark("darken")
         if (!RoyalLog.isDisabled("darken")) drawDarkenCenter()
 
-        // 4. comp pass to the screen
+        // 4. comp pass to the screen (use compFxProg only when an effect is active and healthy)
         mark("comp")
         GLES20.glDisable(GLES20.GL_BLEND)
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
         GLES20.glViewport(0, 0, surfaceW, surfaceH)
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-        GLES20.glUseProgram(compProg)
         useTexture(0, target.tex)
         useTexture(1, blurV[2]!!.tex)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(compProg, "uMain"), 0)
-        GLES20.glUniform1i(GLES20.glGetUniformLocation(compProg, "uBlur3"), 1)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(compProg, "uMirror"), mirror)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(compProg, "uGlow"), glow)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(compProg, "uBright"), bright)
+        if (fx != null && fx.phaseDActive && ensureCompPhaseDProg()) {
+            mark("compd")
+            GLES20.glUseProgram(compPhaseDProg)
+            GLES20.glUniform1i(uDMain, 0)
+            GLES20.glUniform1i(uDBlur3, 1)
+            GLES20.glUniform1f(uDMirror, mirror)
+            GLES20.glUniform1f(uDGlow, glow * fx.glowMul)
+            val outBright = if (fx.brightMul > 1f) {
+                (bright * fx.brightMul).coerceAtMost(EffectMixer.MAX_BRIGHT.toFloat())
+            } else {
+                bright * fx.brightMul
+            }
+            GLES20.glUniform1f(uDBright, outBright)
+            GLES20.glUniform4f(uDXf, fx.scale, fx.rotRad, fx.offX, fx.offY)
+            GLES20.glUniform1f(uDWide, fx.wide)
+            GLES20.glUniformMatrix3fv(uDCol, 1, false, fx.col, 0)
+            GLES20.glUniform3f(uDAdd, fx.add[0], fx.add[1], fx.add[2])
+            val aspect = if (surfaceH > 0) surfaceW.toFloat() / surfaceH.toFloat() else 1f
+            GLES20.glUniform4f(uDParams1, fx.ringAlpha, fx.sparkle, fx.scatter, fx.ringRadius)
+            GLES20.glUniform4f(uDParams2, fx.fog, fx.rays, fx.timeSec, aspect)
+        } else if (fx != null && fx.active && ensureCompFxProg()) {
+            mark("compfx")
+            GLES20.glUseProgram(compFxProg)
+            GLES20.glUniform1i(uFxMain, 0)
+            GLES20.glUniform1i(uFxBlur3, 1)
+            GLES20.glUniform1f(uFxMirror, mirror)
+            GLES20.glUniform1f(uFxGlow, glow * fx.glowMul)
+            val outBright = if (fx.brightMul > 1f) {
+                (bright * fx.brightMul).coerceAtMost(EffectMixer.MAX_BRIGHT.toFloat())
+            } else {
+                bright * fx.brightMul
+            }
+            GLES20.glUniform1f(uFxBright, outBright)
+            GLES20.glUniform4f(uFxXf, fx.scale, fx.rotRad, fx.offX, fx.offY)
+            GLES20.glUniform1f(uFxWide, fx.wide)
+            GLES20.glUniformMatrix3fv(uFxCol, 1, false, fx.col, 0)
+            GLES20.glUniform3f(uFxAdd, fx.add[0], fx.add[1], fx.add[2])
+        } else {
+            GLES20.glUseProgram(compProg)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(compProg, "uMain"), 0)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(compProg, "uBlur3"), 1)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(compProg, "uMirror"), mirror)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(compProg, "uGlow"), glow)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(compProg, "uBright"), bright)
+        }
         attrib(POS, 2, quad)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
@@ -460,10 +530,148 @@ class RoyalRenderer {
         }
     }
 
+    private fun ensureCompFxProg(): Boolean {
+        if (compFxProg != 0) return true
+        if (compFxFailed || RoyalLog.isDisabled("compfx")) return false
+        return try {
+            RoyalLog.stage("compfx")
+            val quadVs = "attribute vec2 aPos; varying vec2 vUv; void main(){ gl_Position = vec4(aPos, 0.0, 1.0); vUv = aPos * 0.5 + 0.5; }"
+            val fxFs = PRECISION +
+                "uniform sampler2D uMain; uniform sampler2D uBlur3;\n" +
+                "uniform float uMirror; uniform float uGlow; uniform float uBright;\n" +
+                "uniform vec4 uXf; uniform float uWide; uniform mat3 uCol; uniform vec3 uAdd;\n" +
+                "varying vec2 vUv;\n" +
+                "void main(){\n" +
+                "  vec2 uv = vec2(vUv.x, 1.0 - vUv.y);\n" +
+                "  vec2 p = uv - 0.5;\n" +
+                "  p *= 1.0 + uWide * dot(p, p);\n" +
+                "  float c = cos(uXf.y);\n" +
+                "  float s = sin(uXf.y);\n" +
+                "  p = vec2(c * p.x - s * p.y, s * p.x + c * p.y) * uXf.x + uXf.zw;\n" +
+                "  uv = p + 0.5;\n" +
+                "  vec2 m = (0.5 - uv) + 0.5;\n" +
+                "  float k = 0.5 * uMirror;\n" +
+                "  vec3 ret = (texture2D(uMain, uv).xyz * (1.0 - k) + texture2D(uMain, m).xyz * k) * 2.0;\n" +
+                "  ret += (texture2D(uBlur3, uv).xyz * (1.0 - k) + texture2D(uBlur3, m).xyz * k) * (4.0 * uGlow);\n" +
+                "  ret = ret * uBright;\n" +
+                "  ret = uCol * ret + uAdd;\n" +
+                "  gl_FragColor = vec4(ret, 1.0);\n" +
+                "}"
+            compFxProg = link(quadVs, fxFs)
+            uFxMain = GLES20.glGetUniformLocation(compFxProg, "uMain")
+            uFxBlur3 = GLES20.glGetUniformLocation(compFxProg, "uBlur3")
+            uFxMirror = GLES20.glGetUniformLocation(compFxProg, "uMirror")
+            uFxGlow = GLES20.glGetUniformLocation(compFxProg, "uGlow")
+            uFxBright = GLES20.glGetUniformLocation(compFxProg, "uBright")
+            uFxXf = GLES20.glGetUniformLocation(compFxProg, "uXf")
+            uFxWide = GLES20.glGetUniformLocation(compFxProg, "uWide")
+            uFxCol = GLES20.glGetUniformLocation(compFxProg, "uCol")
+            uFxAdd = GLES20.glGetUniformLocation(compFxProg, "uAdd")
+            RoyalLog.stageOk()
+            true
+        } catch (t: Throwable) {
+            compFxFailed = true
+            RoyalLog.stageOk()
+            RoyalLog.error("compFxProg compile failed, falling back to compProg", t)
+            false
+        }
+    }
+
+    private fun ensureCompPhaseDProg(): Boolean {
+        if (compPhaseDProg != 0) return true
+        if (compPhaseDFailed || RoyalLog.isDisabled("compd")) return false
+        return try {
+            RoyalLog.stage("compd")
+            val quadVs = "attribute vec2 aPos; varying vec2 vUv; void main(){ gl_Position = vec4(aPos, 0.0, 1.0); vUv = aPos * 0.5 + 0.5; }"
+            val dFs = PRECISION +
+                "uniform sampler2D uMain; uniform sampler2D uBlur3;\n" +
+                "uniform float uMirror; uniform float uGlow; uniform float uBright;\n" +
+                "uniform vec4 uXf; uniform float uWide; uniform mat3 uCol; uniform vec3 uAdd;\n" +
+                "uniform vec4 uD1; uniform vec4 uD2;\n" + // uD1: ringAlpha, sparkle, scatter, ringR; uD2: fog, rays, time, aspect
+                "varying vec2 vUv;\n" +
+                "float hash12(vec2 p){\n" +
+                "  vec3 p3 = fract(vec3(p.xyx) * 0.1031);\n" +
+                "  p3 += dot(p3, p3.yzx + 33.33);\n" +
+                "  return fract((p3.x + p3.y) * p3.z);\n" +
+                "}\n" +
+                "void main(){\n" +
+                "  vec2 uv = vec2(vUv.x, 1.0 - vUv.y);\n" +
+                "  vec2 p = uv - 0.5;\n" +
+                "  p *= 1.0 + uWide * dot(p, p);\n" +
+                "  float c = cos(uXf.y);\n" +
+                "  float s = sin(uXf.y);\n" +
+                "  p = vec2(c * p.x - s * p.y, s * p.x + c * p.y) * uXf.x + uXf.zw;\n" +
+                "  uv = p + 0.5;\n" +
+                "  if (uD1.z > 0.005) {\n" +
+                "    vec2 cell = floor(uv * 36.0);\n" +
+                "    float tk = floor(uD2.z * 24.0);\n" +
+                "    vec2 jit = vec2(hash12(cell + tk), hash12(cell + tk + 17.3)) - 0.5;\n" +
+                "    uv += jit * (0.03 * uD1.z);\n" +
+                "  }\n" +
+                "  vec2 m = (0.5 - uv) + 0.5;\n" +
+                "  float k = 0.5 * uMirror;\n" +
+                "  vec3 ret = (texture2D(uMain, uv).xyz * (1.0 - k) + texture2D(uMain, m).xyz * k) * 2.0;\n" +
+                "  vec3 b = (texture2D(uBlur3, uv).xyz * (1.0 - k) + texture2D(uBlur3, m).xyz * k);\n" +
+                "  ret += b * (4.0 * uGlow);\n" +
+                "  if (uD2.y > 0.005) {\n" +
+                "    vec2 r1 = (uv - 0.5) * 0.78 + 0.5;\n" +
+                "    vec2 r2 = (uv - 0.5) * 0.56 + 0.5;\n" +
+                "    vec3 rayCol = texture2D(uBlur3, r1).xyz * 0.6 + texture2D(uBlur3, r2).xyz * 0.4;\n" +
+                "    ret += rayCol * (1.8 * uD2.y);\n" +
+                "  }\n" +
+                "  ret = ret * uBright;\n" +
+                "  ret = uCol * ret + uAdd;\n" +
+                "  if (uD2.x > 0.005) {\n" +
+                "    float wave = 0.5 + 0.5 * sin(vUv.x * 5.0 + uD2.z * 0.45) * cos(vUv.y * 4.0 - uD2.z * 0.3);\n" +
+                "    float rise = clamp(1.0 - vUv.y * 0.85, 0.15, 1.0);\n" +
+                "    vec3 mist = mix(vec3(0.18, 0.24, 0.38), vec3(0.32, 0.24, 0.40), wave);\n" +
+                "    ret += mist * (0.42 * uD2.x * rise * (0.55 + 0.45 * wave));\n" +
+                "  }\n" +
+                "  if (uD1.y > 0.005) {\n" +
+                "    vec2 g = vUv * vec2(40.0 * uD2.w, 40.0);\n" +
+                "    vec2 gi = floor(g);\n" +
+                "    vec2 gf = fract(g) - 0.5;\n" +
+                "    float rnd = hash12(gi);\n" +
+                "    float twinkle = pow(max(0.0, sin(uD2.z * (3.0 + rnd * 6.0) + rnd * 40.0)), 8.0);\n" +
+                "    float star = smoothstep(0.24, 0.02, length(gf)) * step(0.84, rnd);\n" +
+                "    ret += vec3(1.0, 0.96, 0.88) * (star * twinkle * uD1.y * 0.9);\n" +
+                "  }\n" +
+                "  if (uD1.x > 0.005) {\n" +
+                "    vec2 dp = (vUv - 0.5) * vec2(uD2.w, 1.0);\n" +
+                "    float dist = length(dp);\n" +
+                "    float band = smoothstep(0.055, 0.0, abs(dist - uD1.w * 0.72));\n" +
+                "    ret += vec3(1.0, 0.93, 0.82) * (band * uD1.x * 0.55);\n" +
+                "  }\n" +
+                "  gl_FragColor = vec4(ret, 1.0);\n" +
+                "}"
+            compPhaseDProg = link(quadVs, dFs)
+            uDMain = GLES20.glGetUniformLocation(compPhaseDProg, "uMain")
+            uDBlur3 = GLES20.glGetUniformLocation(compPhaseDProg, "uBlur3")
+            uDMirror = GLES20.glGetUniformLocation(compPhaseDProg, "uMirror")
+            uDGlow = GLES20.glGetUniformLocation(compPhaseDProg, "uGlow")
+            uDBright = GLES20.glGetUniformLocation(compPhaseDProg, "uBright")
+            uDXf = GLES20.glGetUniformLocation(compPhaseDProg, "uXf")
+            uDWide = GLES20.glGetUniformLocation(compPhaseDProg, "uWide")
+            uDCol = GLES20.glGetUniformLocation(compPhaseDProg, "uCol")
+            uDAdd = GLES20.glGetUniformLocation(compPhaseDProg, "uAdd")
+            uDParams1 = GLES20.glGetUniformLocation(compPhaseDProg, "uD1")
+            uDParams2 = GLES20.glGetUniformLocation(compPhaseDProg, "uD2")
+            RoyalLog.stageOk()
+            true
+        } catch (t: Throwable) {
+            compPhaseDFailed = true
+            RoyalLog.stageOk()
+            RoyalLog.error("compPhaseDProg compile failed, falling back to compFxProg", t)
+            false
+        }
+    }
+
     fun release() {
         releaseTargets()
-        for (p in intArrayOf(warpProg, blurHProg, blurVProg, colorProg, compProg)) if (p != 0) GLES20.glDeleteProgram(p)
-        warpProg = 0; blurHProg = 0; blurVProg = 0; colorProg = 0; compProg = 0
+        for (p in intArrayOf(warpProg, blurHProg, blurVProg, colorProg, compProg, compFxProg, compPhaseDProg)) if (p != 0) GLES20.glDeleteProgram(p)
+        warpProg = 0; blurHProg = 0; blurVProg = 0; colorProg = 0; compProg = 0; compFxProg = 0; compPhaseDProg = 0
+        compFxFailed = false
+        compPhaseDFailed = false
     }
 
     private fun link(vs: String, fs: String): Int {

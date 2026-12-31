@@ -51,6 +51,7 @@ class SoundCheckActivity : Activity() {
     private lateinit var flashView: View
     private lateinit var syncText: TextView
     private var flashLevel = 0f
+    private var prevSyncLoud = false
     private var track: AudioTrack? = null
     private var playing: TestTones.Test? = null
 
@@ -102,41 +103,46 @@ class SoundCheckActivity : Activity() {
 
             add(sectionTitle("How the wallpaper reacts"), 0)
             val live = card()
-            live.addView(label("Each band is judged against its own average of the last few seconds: 1.0x is normal, and the wallpaper reacts to how far a level moves away from it. A band with no sound at all still reads about 1.0x and flickers a little, that is how the wallpaper works.", 12f, Ui.MUTED))
+            live.addView(label("Each band is judged against its own average of the last few seconds: 1.0x is normal, and the wallpaper reacts to how far a level moves away from it. A band with no sound at all still reads about 1.0x and flickers a little.", 12f, Ui.MUTED))
             addMeter(live, "bass", "Bass reaction", Ui.ROYAL, 3f)
             addMeter(live, "mid", "Vocals and mids reaction", Ui.ACCENT, 3f)
             addMeter(live, "treb", "Treble reaction", Ui.SPECTRUM, 3f)
             addMeter(live, "beat", "Beat pulse (loudness against the last second)", Ui.WARN, 4f)
             addMeter(live, "speed", "Line speed (after the loud-music limit)", Ui.ROYAL, 2f)
-            stateText = label("", 14f, Ui.TEXT, bold = true)
+            stateText = label("Waiting for audio...", 14f, Ui.TEXT, bold = true)
             live.add(stateText, 14)
+            add(live, 0)
 
             add(sectionTitle("Tempo"), 0)
             val tempoCard = card()
             tempoCard.addView(label("The wallpaper listens for the beat and its speed follows the tempo of the music by itself. It needs about 6 seconds of music to lock on. Without a clear beat it shows no tempo and the speed stays normal.", 12f, Ui.MUTED))
             addMeter(tempoCard, "tempo", "Tempo found", Ui.ROYAL, 200f)
             addMeter(tempoCard, "tempospeed", "Speed from tempo", Ui.ACCENT, 2f)
-            tempoText = label("", 14f, Ui.TEXT, bold = true)
+            tempoText = label("Waiting for audio...", 14f, Ui.TEXT, bold = true)
             tempoCard.add(tempoText, 14)
             add(tempoCard, 0)
 
             add(sectionTitle("Sync check"), 0)
             val sync = card()
-            sync.addView(label("Makes the picture land with the sound you hear. Play the Click test below (or music with a clear beat) and watch the bar: it should flash at the very moment you hear the click. Bar early: add delay. Bar late: take some away. Phone speaker usually 0 to 60 ms, wireless earbuds often 100 to 300 ms. It is saved at once and the wallpaper uses it.", 12f, Ui.MUTED))
-            flashView = View(this@SoundCheckActivity).apply { setBackgroundColor(Ui.ROYAL); alpha = 0.15f }
+            sync.addView(label("Makes the picture land with the sound you hear. Play the Click test below (or music with a clear beat) and watch the bar: it should flash at the very moment you hear the click. Bar early: add delay. Bar late: take some away. It is saved at once.", 12f, Ui.MUTED))
+            flashView = View(this@SoundCheckActivity).apply { background = rounded(Ui.ROYAL, 12); alpha = 0.15f }
             sync.add(flashView, 12).layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(56)).apply { topMargin = dp(12) }
             syncText = label("", 14f, Ui.TEXT, bold = true)
             sync.add(syncText, 10)
             val syncRow = LinearLayout(this@SoundCheckActivity).apply { orientation = LinearLayout.HORIZONTAL }
-            for ((text, delta) in listOf("-50" to -50, "-10" to -10, "+10" to 10, "+50" to 50)) {
-                syncRow.addView(secondaryButton(text) { changeSync(delta) }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            val deltas = listOf("-50" to -50, "-10" to -10, "+10" to 10, "+50" to 50)
+            for ((idx, pair) in deltas.withIndex()) {
+                val (text, delta) = pair
+                val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                if (idx > 0) lp.leftMargin = dp(6)
+                syncRow.addView(secondaryButton(text) { changeSync(delta) }, lp)
             }
             sync.add(syncRow, 8)
             add(sync, 0)
 
             add(sectionTitle("Record the reaction"), 0)
             val rec = card()
-            rec.addView(label("Tap Start, play music (here, or watch the wallpaper on the home screen), then come back and tap Stop. It keeps the last 5 minutes of music and skips silence. The file lists, 50 times a second, what the wallpaper heard and how it reacted, so it can be tuned from real songs. Send me the file.", 12f, Ui.MUTED))
+            rec.addView(label("Tap Start, play music (here, or watch the wallpaper on the home screen), then come back and tap Stop. It keeps the last 5 minutes of music and skips silence, writing 50 rows a second as a CSV file.", 12f, Ui.MUTED))
             recordButton = primaryButton("Start recording", Ui.ROYAL) { toggleRecording() }
             rec.add(recordButton, 12)
             recordStatus = label("", 13f, Ui.TEXT)
@@ -145,7 +151,6 @@ class SoundCheckActivity : Activity() {
             shareButton.visibility = View.GONE
             rec.add(shareButton, 10)
             add(rec, 0)
-            add(live, 0)
 
             add(sectionTitle("Play a test sound"), 0)
             val tests = card()
@@ -231,7 +236,11 @@ class SoundCheckActivity : Activity() {
         instruments.update(audio.bandSixDb, audio.bandDb, !audio.isSounding, dt, tempo.bpm)
         val tempoFactor = tempoSmoother.step(tempo.speedFactor, dt)
         // the sync bar flashes on every hit (a click, a kick) the delayed picture sees
-        flashLevel = if (!audio.isIdle && tempo.lastOnset >= 6.0) 1f else flashLevel * 0.75f
+        val maxBandDb = maxOf(audio.bandDb[0], audio.bandDb[1], audio.bandDb[2])
+        val syncLoud = maxBandDb > -30.0
+        val syncHit = !audio.isIdle && (tempo.lastOnset >= 4.0 || (!prevSyncLoud && syncLoud))
+        prevSyncLoud = syncLoud
+        flashLevel = if (syncHit) 1f else flashLevel * 0.82f
         flashView.alpha = 0.15f + 0.85f * flashLevel
         val bass = RoyalSettings.react(audio.bass, settings.bassPct)
         val mid = RoyalSettings.react(audio.mid, settings.midPct)
@@ -380,7 +389,10 @@ class SoundCheckActivity : Activity() {
         t2.text = String.format(Locale.US, "%.2fx", factor)
         tempoText.text = when {
             audio.isIdle -> "Quiet: no tempo"
-            bpm > 0.0 -> String.format(Locale.US, "Beat found: %.0f BPM (clearness %.0f%%)", bpm, tempo.confidence * 100)
+            bpm > 0.0 && tempo.confidence >= TempoTracker.HOLD_CONFIDENCE ->
+                String.format(Locale.US, "Beat found: %.0f BPM (clearness %.0f%%)", bpm, tempo.confidence * 100)
+            bpm > 0.0 ->
+                String.format(Locale.US, "Holding %.0f BPM (listening...)", bpm)
             tempo.listenedSeconds < 4.0 -> "Listening for the beat..."
             else -> "No clear beat yet: the speed stays normal"
         }
@@ -409,6 +421,9 @@ class SoundCheckActivity : Activity() {
     private fun toggle(test: TestTones.Test) {
         if (playing == test) { stopTest(); return }
         stopTest()
+        tempo.reset()
+        tempoSmoother.reset()
+        prevSyncLoud = false
         playing = test
         expectText.text = test.expect
         if (test != TestTones.Test.SILENCE) startTrack(TestTones.render(test))
@@ -441,7 +456,17 @@ class SoundCheckActivity : Activity() {
     }
 
     private fun refreshButtons() {
-        for ((t, b) in testButtons) b.text = if (playing == t) "Stop: ${t.label}" else t.label
+        for ((t, b) in testButtons) {
+            val active = playing == t
+            b.text = if (active) "Stop: ${t.label}" else t.label
+            if (active) {
+                b.setTextColor(Ui.ON_ACCENT)
+                b.background = rippleRounded(Ui.ACCENT, 14, rippleColor = android.graphics.Color.parseColor("#33000000"))
+            } else {
+                b.setTextColor(Ui.TEXT)
+                b.background = rippleRounded(android.graphics.Color.TRANSPARENT, 14, Ui.LINE)
+            }
+        }
     }
 }
 

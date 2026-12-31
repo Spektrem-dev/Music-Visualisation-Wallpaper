@@ -1,268 +1,336 @@
-## v2.7: instruments, phase A (analysis only)
-Nothing the wallpaper draws has changed. This adds the analysis that the instrument effects will be built on:
-- **Six bands** (40-130, 130-320, 320-1200 Hz, 1.2-4 kHz, 4-8 kHz, 8-16 kHz) from the same FFT, computed only while
-  a recording runs or the sound check is open (`MilkAudio.wantSixBands`).
-- **Instrument engine** (`InstrumentEngine.kt`): kick, snare and hi-hat detectors with hit envelopes, four levels
-  (bass, mids, highs, energy), a build-up and a drop.
-- **Sound check:** new "Instruments" card with nine live bars and hit counts.
-- **Recording:** 15 new columns (the six bands and the nine values). The Aurora wallpaper runs the engine only while
-  a recording is running, so it costs nothing otherwise.
-- **Known limit:** the snare detector fires on kick and hi-hat onsets when the mix is quiet around them (the
-  unwindowed FFT leaks them into the middle bands). Kicks and hi-hats are found reliably on the synthetic tests.
-- **Known limit:** at very low input levels (peaks below about -25 dB) the 8-bit capture's noise squashes the
-  levels, so they read lower than for the same music played louder.
+# Prysm — Music Visualisation Live Wallpaper
 
-# Spectrum (port of Spectrum 2.0, spectrum visualization)
+Native Kotlin and OpenGL ES 2.0 Android live wallpaper app (`com.example.spectrum`, version **2.9**) that reacts to whatever music or audio is playing on the device.
 
-Native Kotlin / OpenGL ES 2.0 live wallpaper that reproduces the "spectrum" (vis3) mode of the old
-RenderScript-based Spectrum 2.0 wallpaper: a mirrored, filled FFT ribbon, white core and blue tips.
+Prysm bundles **two live wallpaper looks** inside a single switchable engine:
 
-## v1.5: reacts properly at normal volume
-A simulation (a synthetic song with kicks, bass, chords, vocals, hi-hats and silence, run through the
-real analysis code as Android's 8-bit FFT would deliver it) showed that v1.4 barely moved: its
-automatic height had a noise floor that was far too high for the muted bass, so at realistic levels
-the average bar was about 1% of full height. Fixed:
-- **Real automatic height:** the display is scaled to the loudest bars (the loudest 4 may reach full
-  height, so one spike cannot squash everything), at any volume. Near silence it fades in proportion
-  instead of amplifying noise.
-- **Contrast slider** (default 70%): heights follow power^contrast. 100% = pure power like the
-  original (very spiky, quiet bars almost invisible), lower = fuller. Bass "25%" is still 25% as tall
-  whatever the contrast.
-- Result in the simulation: average bar height 30 instead of 4 (of 400), bars above 10% height 19%
-  instead of 3%, kicks reach the bass bars within about 50 ms, vocal phrases lift the middle about 6x,
-  silence turns into the idle animation after 3 s and the restart crossfades back to live.
-- Hi-hats only show if the audio capture delivers them above the 8-bit noise: they appear when the
-  input is stronger (the 2x row of the check image) but not at the weaker level.
+1. **Spectrum** — a native OpenGL ES 2.0 port of the classic RenderScript *Spectrum 2.0* (`vis3`) wallpaper: a mirrored, filled 1024-column FFT ribbon with a white core, blue tips (`ice.png`), beat zoom pulse, and launcher-scroll rotation.
+2. **Aurora** *(internally `Royal*`, formerly "Afterglow" / "Royal Mashup 197")* — a native OpenGL ES 2.0 port of the MilkDrop/Butterchurn preset `$$$ Royal - Mashup (197)`: flowing, glowing colour trails with kaleidoscopic mirroring, beat zoom bursts, automatic tempo scaling, and dim idle drift.
 
-## v1.4: equal-width bars, bass muted by height only
-In v1.3 a bass slice was stretched over about 45 columns and a treble slice over about 1, so the bars
-had very different widths. Now there are always **128 bars of exactly 8 columns** (the original
-width). Which frequency a bar shows is chosen with a warped log scale: about 16% of the bars for bass
-(45 to 250 Hz), 54% for vocals/mids (250 Hz to 4 kHz) and 30% for treble (4 to 15 kHz), bass left,
-treble right. Bass bars narrower than one FFT bin read between the two neighbouring bins, so each
-still gets its own height. The sliders are now **height percentages** (Bass 25% by default, Vocals
-100%, Treble 100%, 0 to 200%): 25% means a quarter as tall, bar width never changes. Zone gains are
-flat inside a zone with a short ramp between zones.
+---
 
-## v1.3: Spectrum Auto
-Keeps the original look (spiky bars, same ribbon, rotation, pulse, ice colours) and changes only how
-frequencies are laid out and levelled:
-- **Layout, bass left, vocals middle, treble right** (zone shares are in v1.4 above).
-- **One spiky bar per frequency slice:** each column shows the *peak* of its FFT bins, bars are never
-  averaged or blended with neighbours, heights stay proportional to power (as in the original).
-- **Balance:** a 4.5 dB/octave tilt around 1 kHz (what pro analyzers use) plus three zone levels
-  (v1.4: bass 25%, vocals 100%, treble 100%) so the vocal range is most active and bass and treble
-  still move.
-- **Automatic height:** looks the same at any volume; bars rise instantly and fall by a quarter of
-  full height per 20 ms.
-- **Sliders:** gear icon in the wallpaper picker (or long-press the app icon, "Settings"): Bass
-  height, Vocals height, Treble height (percent), Height, a reset button, and a switch between **Auto** and **Classic** (the
-  original maths). Changes apply to the running wallpaper within half a second.
-- Capture size is 1024 for Auto (finer bass), 512 for Classic. Bass has only a handful of FFT bins
-  (about 43 Hz apart), so the lowest bars follow a gentle ramp between bins.
+## Table of Contents
 
-The v1.1 "balanced" analyzer was removed (it looked like the waveform wallpaper).
+- [Requirements & Permissions](#requirements--permissions)
+- [Build & Test](#build--test)
+- [Architecture & How Switching Works](#architecture--how-switching-works)
+- [Visualizers & Audio Pipeline](#visualizers--audio-pipeline)
+  - [Spectrum](#spectrum)
+  - [Aurora](#aurora)
+  - [Instrument Analysis (v2.7 Phase A)](#instrument-analysis-v27-phase-a)
+- [Battery & Power Saving](#battery--power-saving)
+- [App Screens, Widget & Shortcuts](#app-screens-widget--shortcuts)
+- [Sound Check & CSV Reaction Recording](#sound-check--csv-reaction-recording)
+- [Crash Safety & Diagnostics](#crash-safety--diagnostics)
+- [Project Layout](#project-layout)
+- [Spectrum 2.0 Port Notes](#spectrum-20-port-notes)
+- [Known Limits](#known-limits)
+- [Changelog](#changelog)
 
-## v1.2: back to the original Spectrum look
-The balanced analyzer of v1.1 made the ribbon smooth and wave-like, which is not what the Spectrum
-wallpaper looks like. v1.2 uses the original analysis again by default (`Spectrum.BALANCED = false`):
-FFT bins 1 to 126 on a linear axis, tilt weights x1 to x8, instant rise, fall of at most 800 per
-20 ms tick, spiky bars about 8 columns wide, 512-sample capture. The balanced analyzer is still in
-the code as an option but is off. (Replaced by Spectrum Auto in v1.3.)
+---
 
-## v1.1 changes
-- **Opens straight into the live wallpaper preview.** Tapping the app asks for audio permission if
-  it is missing (first launch only), then shows the system "Set wallpaper" preview for Spectrum.
-- **Audio test moved out of the way:** wallpaper picker gear icon (wallpaper settings), or long-press
-  the app icon and choose "Audio test". It has the audio test, a permission button and a shortcut
-  to the app settings (useful if permission was denied twice).
-- **Balanced spectrum** (v1.1, removed in v1.3): 128 log-spaced bands from 50 Hz to
-  15 kHz so bass, mids and treble each get their share of the screen, a gentle treble tilt
-  (3 dB/octave above 200 Hz), a gate for the 8-bit FFT noise floor, automatic gain (works at any
-  volume, loudest band is tallest) and a smooth fall-off. Capture size is 1024 for finer bass.
-  `Spectrum.BALANCED = false` brings back the original linear analyzer.
+## Requirements & Permissions
 
-## Build and run
-1. Open this folder in Android Studio (it will sync using the Gradle version in `gradle/wrapper`).
-   If it offers to upgrade the Android Gradle Plugin or Gradle, accepting is fine.
-2. Run the `app` configuration on a device (a real device is best, the emulator has no usable audio mix).
-3. Open the app: allow audio, then press **Set wallpaper** in the preview. Play music.
-   If nothing reacts, open the audio test (gear icon in the wallpaper picker, or long-press the icon).
+- **Android SDK:** `minSdk = 26` (Android 8.0), `targetSdk = 35`, `compileSdk = 35`
+- **Toolchain:** Gradle `8.9`, Android Gradle Plugin `8.7.3`, Kotlin `2.0.21`, Java/JVM `17`
+- **Dependencies:** Pure Android framework APIs + OpenGL ES 2.0 (no AndroidX or third-party runtime libraries; `junit:junit:4.13.2` for unit tests)
+- **Hardware features (`AndroidManifest.xml`):**
+  - `android.software.live_wallpaper`
+  - OpenGL ES 2.0 (`0x00020000`)
+- **Permissions:**
+  - `RECORD_AUDIO` — required at runtime by Android's `Visualizer` API to read the output audio mix
+  - `MODIFY_AUDIO_SETTINGS` — required alongside `RECORD_AUDIO` for `Visualizer(0)` on the global output mix
+  - `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PROJECTION`, `POST_NOTIFICATIONS` — used only by the optional, off-by-default 16-bit `AudioPlaybackCapture` service (Android 10+)
 
-`./gradlew test` runs the unit tests of the spectrum maths (`SpectrumCoreTest`).
+---
 
-## Layout
-- `SpectrumCore.kt`: all the maths and state machines (pure Kotlin, unit tested): classic and Auto
-  analyzers, idle ribbon, fade-out / crossfade, rotation and size pulse, projection matrix.
-- `TuningStore.kt`: Auto/Classic switch and slider values (shared with the wallpaper service).
-- `FftCapture.kt`: `Visualizer` on the output mix (session 0), never throws, retries every 3 s.
-- `SpectrumRenderer.kt`: GLES 2.0, one 1024-column triangle strip + the 64x1 `ice` gradient.
-- `RenderThread.kt`: EGL, audio ticks (20 ms), fixed 60 Hz animation steps, sleeps when hidden.
-- `SpectrumWallpaperService.kt`: the wallpaper service.
-- `SetupActivity.kt`: invisible launcher entry (permission, then wallpaper preview).
-- `DiagnosticsActivity.kt`: settings screen (sliders, mode switch, audio test).
+## Build & Test
 
-## Why the original looked lopsided (left busy, right quiet)
-Its frequency axis is linear, so the left 30% of the screen already holds everything below about
-4 kHz, while the right half only shows 5.5 to 10.8 kHz where music has little energy. Its tilt
-weights (x1 to x8) only compensate about 9 dB of a 20 to 30 dB difference. The Visualizer FFT is
-also computed from 8-bit audio, so real treble sits near its noise floor. In a synthetic
-music-like test the classic right third was 3% as tall as the left third; the balanced one reaches 47%.
+1. Open this folder in **Android Studio** (syncs using `gradle/wrapper`, Gradle 8.9).
+2. Run the `app` configuration on a **physical Android device** (emulators generally do not expose a usable global audio mix via `Visualizer(0)`).
+3. Launch **Prysm**, grant audio permission when prompted, and apply either **Spectrum** or **Aurora** in the system live wallpaper preview.
 
-## What was fixed compared to the original
-1. **16-bit overflow:** the original stored `weight * (re^2 + im^2)` in a `short`; loud treble wrapped
-   and made bars dip/lag. Now saturates at 32767. Set `Spectrum.LEGACY_OVERFLOW = true` to get the
-   original behaviour back (the unit tests prove legacy mode is bit-identical to the original maths).
-2. **Ribbon size on modern screens:** the original sized the ribbon assuming roughly one column per
-   pixel; on today's densities it ended up wider than the screen and cropped bass and treble. It now
-   always spans exactly the full surface width. Bar height keeps the original proportion.
-3. **Frame-rate independent fades:** the original counted fades per rendered frame (60 Hz era), so
-   they ran twice as fast on 120 Hz screens. Animation now steps at a fixed 60 Hz.
-4. **Robust audio:** every Visualizer failure becomes "no data" (idle ribbon) with retry; the setup
-   screen shows the exact status. Audio is released completely while the wallpaper is hidden.
-5. **Modern platform:** RenderScript replaced by GLES 2.0; `exported="true"`, runtime audio
-   permission request, clean EGL teardown, race-free single render thread.
-6. **Scroll rotation smoothing:** rotation follows the launcher offset with light easing instead of
-   jumping.
+Run all pure-Kotlin unit tests with:
 
-## Intentionally unchanged (original behaviour)
-FFT bins 1..126 only (about 86 Hz to 10.8 kHz at 44.1 kHz; no sub-bass), linear frequency axis,
-tilt weights `(bin/16)+1`, decay of at most 800 per 20 ms tick, minimum bar half-height of 1,
-four turns of rotation across the launcher scroll range, size pulse 1x to 3x, idle ribbon after
-3 s of silence.
+```bash
+./gradlew test
+```
 
-## Known limits / things to check on your phone
-- The global output-mix `Visualizer(0)` is the same approach as the original but is not guaranteed
-  on every device or Android version. If **Test audio capture** reports a failure, the wallpaper
-  stays on its idle ribbon; a fallback (own player session or MediaProjection capture) would be next.
-- While capturing, Android may show the microphone privacy indicator.
-- Not compiled with Gradle here; the Kotlin sources were compiled against the Android 35 SDK jar and
-  the core logic is unit-tested, but the manifest/resources/Gradle files are untested until you build.
+Test suites in `app/src/test/kotlin/com/example/spectrum/`:
+- `SpectrumCoreTest` — Spectrum Classic (bit-identical legacy overflow mode and saturated mode) and Spectrum Auto math, idle ribbon, fades, and transforms
+- `TempoTrackerTest` — 60–180 BPM tracking across frame rates (30–120 fps), rejection of silence/noise/steady tones, tempo transitions
+- `ReactionRecorderTest` — 50 Hz resampling grid, silence omission, 5-minute rolling cap, single-feeder lock
+- `RestGovernorTest` — `ACTIVE` / `RESTING` / `SLEEPING` state transitions, `wake()`, and `poke()`
+- `WaveDelayTest` — ring-buffer waveform delay (`0..400 ms`)
+- `InstrumentEngineTest` — kick, snare, hi-hat, level, build-up, and drop detection
+- `EffectMapTest` — mapping string round-trips, `(taken)` rule, hit-only filtering, and starter sets
+- `EffectMixerTest` — strength scaling, clamps, flash rate limiter, reduce-motion guard, tempo-scaled Sway/Drift, and Phase D outputs
+- `PlaybackCaptureHubTest` — 16-bit stereo-to-mono float ring buffer behaviour
+- `MountainsSimulationTest` — end-to-end 3:39 *Mountains* tempo/build-up/drop simulation
 
-## v1.6 - v1.8: second wallpaper "Royal Mashup 197", chooser screen, widget
+---
 
-A second live wallpaper entry ("Royal Mashup 197") sits next to Spectrum. It is the MilkDrop preset
-`$$$ Royal - Mashup (197)` (from butterchurn-presets) ported to native OpenGL ES 2.0. The Spectrum
-wallpaper looks and works exactly as before (its service only tells the widget when it becomes active).
+## Architecture & How Switching Works
 
-Royal files: `RoyalWallpaperService`, `RoyalRenderThread`, `RoyalRenderer` (warp + blur + comp pipeline),
-`RoyalPreset` (the preset's equations), `MilkAudio` (butterchurn-style FFT / bass-mid-treb levels),
-`WaveCapture` (Visualizer waveform), `RoyalSettings` + `RoyalSettingsActivity` (sliders), `RoyalLog` (diagnostics).
-Not ported (invisible in this preset): motion vectors, main waveform, borders.
+Android only allows system apps holding `SET_WALLPAPER_COMPONENT` to change the active `WallpaperService` programmatically without opening the system picker. To allow instant, picker-free switching:
 
-v1.7: 60 fps default (30 fps in the settings, in Battery saver and, since v1.8, while nothing plays); the surface is
-set to 35 / 50 / 75 % of the screen (`setFixedSize`) and scaled up by the system; shape drawn without a texture read.
+- Prysm registers two picker entries — `SpectrumWallpaperService` ("Spectrum") and `AuroraWallpaperService` ("Aurora") — which share the same `SwitchableEngine` implementation (`SpectrumWallpaperService.kt`).
+- Both entries display their own name, description, and preview thumbnail (`spectrum_thumb.png` / `royal_thumb.png`) in the system wallpaper picker.
+- Once either entry is applied to the home screen, the active look is stored in `ModeStore` (`SharedPreferences` file `wallpaper_mode`). Changing `ModeStore` triggers an immediate render-thread swap (`RenderThread` <-> `RoyalRenderThread`) inside the running engine without reopening the picker.
+- Applying the *other* picker entry explicitly resets the active mode to that entry's look; after that, `ModeStore` controls the running mode so the home-screen widget and app buttons continue switching instantly.
 
-v1.8:
-- Launcher screen (`ChooserActivity`): choose Spectrum or Royal Mashup, open each one's settings, see which is active,
-  read / copy the Royal diagnostic log. Icon shortcuts: Royal, Spectrum, Royal settings, Spectrum settings.
-- 1x1 widget "Wallpaper switch" (`SwitchWidgetProvider`): shows the active wallpaper; tap opens the system preview of
-  the other one (`ACTION_CHANGE_LIVE_WALLPAPER`), then tap "Set wallpaper". Android only lets system apps switch live
-  wallpapers without that confirmation.
-- Idle (nothing playing for about a second): slow drift (25 %), dim (65 %), 30 fps. Smooth transitions both ways.
-- Settings sliders (100 % = original preset): bass / mid / treble reaction, beat punch, wave speed, motion speed,
-  trail length, glow, mirror, brightness, idle speed, idle brightness.
-- Audio read every 20 ms like Spectrum (50 Hz); 30 and 60 fps move at the same speed.
-- Crash diagnostics: `RoyalLog` (log file, uncaught-exception handler, breadcrumbs for the first frames). If the app dies
-  while drawing blur / shape / waves / darken or while resizing the surface, that effect is switched off at the next
-  start (and the surface scaling falls back to in-app scaling); "Re-enable all effects" undoes it.
+---
 
-v1.9: new front end (framework views only, one shared kit in `Ui.kt`, dark theme, accent per wallpaper).
-- Home (`ChooserActivity`): a card per wallpaper (thumbnail, description, ACTIVE badge, Apply, Settings), an audio banner
-  only when permission is missing, a "Get started" hint only while neither is active, the quick-switch widget card
-  ("Add to home screen" uses the pin-widget request, with a how-to dialog as fallback), link to Help.
-- Royal settings: presets (Original, Punchy, Calm, Custom), tabs Music / Look / Idle / Speed, hint under every slider,
-  Preview and Reset. Spectrum settings: same components, Auto/Classic switch, Balance and Look groups.
-- Help & diagnostics (`HelpActivity`): audio status and test, what to do after a crash, crash fallbacks, log with Copy.
-- The Royal wallpaper has its own picker thumbnail (`royal_thumb.png`, a simulated frame, not a screenshot).
+## Visualizers & Audio Pipeline
 
-v2.0: ONE wallpaper, two modes, new icon.
-- `SpectrumWallpaperService` is now the only wallpaper ("Spectrum & Afterglow"). Its mode (`ModeStore`: Spectrum or Afterglow)
-  is read by the running engine, which swaps its render thread when the mode changes. So the widget and the app switch
-  instantly and never open the system picker; the picker is needed once, to apply the wallpaper to the HOME screen
-  ("Home screen" in the dialog keeps the lock screen untouched). Android does not let normal apps apply a different live
-  wallpaper without the picker (only system apps hold SET_WALLPAPER_COMPONENT), which is why it is one wallpaper.
-- Afterglow (the MilkDrop preset port, formerly "Royal Mashup 197"; internal classes are still called Royal*). If Afterglow
-  stops with an exception, or the app died in it last time, the wallpaper goes back to Spectrum by itself (`RoyalLog`).
-- Widget: "Switch to / <name>" (name in that look's colour) and "now: <current>"; before the wallpaper is applied it says
-  "Set wallpaper" and a tap opens the picker once.
-- Home screen: the active card shows ACTIVE and has no Apply button; the other card says "Switch to ...".
-- Spectrum settings: Classic has nothing to tune (no sliders); Auto sliders move in steps of 5 (height in steps of 25).
-- New adaptive launcher icon (mirrored bars, cool blue to warm amber) with a monochrome layer for themed icons.
-- The picker's gear opens the settings of the mode that is on (`ModeSettingsActivity`). `RoyalWallpaperService` was removed.
+### Spectrum
 
-v2.1: Afterglow loud-music limiter. In the original preset the line speed grows with the smoothed bass without any limit,
-so in loud passages the three lines scribble so fast that they melt into one fat smear. Bass and smoothed bass above 1 are
-now soft-limited to 1.3 (`RoyalPreset.loudCap`, 0 = off = exactly the original). Quiet music is unchanged. Capping the zoom
-pulse or shortening the trails did not help in the simulation; only the line speed did. Audio stays mono (the preset reads
-only the right channel for a small phase nudge, and Android's Visualizer only delivers mono).
+- **Capture & Tick:** `FftCapture` attaches `android.media.audiofx.Visualizer(0)` to the global output mix (1024-sample capture in Auto mode for finer bass resolution, 512-sample capture in Classic mode), polled every `20 ms` (`50 Hz`). Simulation steps (fades, rotation easing) run at a fixed `60 Hz` so timings are independent of 60/90/120 Hz displays.
+- **Renderer:** `SpectrumRenderer` draws a single 1024-column triangle strip (`2048` vertices) textured with the 64x1 `ice.png` gradient.
+- **Modes (`TuningStore` / `DiagnosticsActivity`):**
+  - **Auto (default):** Keeps the spiky bar look with **128 bars of 8 columns** laid out on a warped log frequency scale (`45 Hz` to `15 kHz`, `WARP_HZ = 150 Hz`): ~16% bass (`45–250 Hz`), ~54% vocals/mids (`250 Hz–4 kHz`), ~30% treble (`4–15 kHz`). Applies a `4.5 dB/octave` tilt around `1 kHz`, noise-floor gating (`GATE_MAG2 = 3`), automatic gain scaled to the loudest bars (`RAW_FLOOR = 25`), and user-tunable sliders (step size 5, height step 25):
+    - **Bass height**, **Vocals height**, **Treble height** (`0–200%`, defaults: `25%`, `100%`, `100%`)
+    - **Height** (`heightUnits`)
+    - **Contrast** (`0–100%`, default `70%`, `power^contrast`)
+  - **Classic:** Reproduces the original Spectrum 2.0 math (linear bins `1..126`, tilt `(bin / 16) + 1`, decay `800` per `20 ms` tick, minimum half-height `1`). No sliders.
+- **Idle & Transitions:** After `3 s` of silence, fades to the idle sine-wave ribbon and crossfades back when audio resumes.
 
-v2.2: Aurora settings and sound check.
-- The second look is now called **Aurora** (was Afterglow, originally the MilkDrop preset "Royal Mashup 197"). Saved choices
-  and old shortcuts that say "afterglow" or "royal" still work. Internal classes are still named Royal*.
-- Aurora settings: presets Default / Punchy / Calm / Custom. Custom keeps your own look while you try the others (tap Custom to
-  come back). Punchy reacts more to everything but keeps the same glow and brightness as Default. All sliders move in steps of 5,
-  the default value is marked, new "Loud-music limit" slider (105-295 %, 300 = off = original; default 130).
-- Quality: defaults are 60 fps and Sharp 75 %. "Battery saver" = 30 fps and 50 %. Poor 35 % stays available with a warning.
-  A previously saved quality is reset once to the new default.
-- Sound check (`SoundCheckActivity`): live meters for where the sound is (energy per band in dB) and how the wallpaper reacts
-  (band levels, beat pulse, line speed), built-in test sounds (`TestTones`: bass, vocals, treble and mixes, quiet-then-loud,
-  silence) played through the normal audio output, so the wallpaper reacts to them too. Works with any music.
-- With the loud-music limit on, the beat pulse is capped at 8x (after near silence the preset can reach several hundred x and
-  flash the picture).
+### Aurora
 
-v2.3: the app is called **Prysm** (launcher label, wallpaper picker entry, home screen title, widget "Prysm switch"). It holds
-two live wallpapers: **Spectrum** (the original bars) and **Aurora** (the MilkDrop preset port). Only the display names changed:
-`applicationId` and package stay `com.example.spectrum`, so installing over the old version updates it in place and the applied
-wallpaper stays applied.
+- **Capture & Analysis:** `WaveCapture` reads `1024` unsigned 8-bit time-domain samples every rendered frame via `Visualizer(0)`. Optional `WaveDelay` buffers waveforms up to `400 ms` to compensate for Bluetooth/speaker audio latency. `MilkAudio` runs a Butterchurn-compatible 1024-point FFT (no window function, matching Butterchurn 2.6.7) producing `bass`, `mid`, `treb`, their smoothed `*_att` counterparts, and absolute band energies `bandDb` (`20–320 Hz`, `320–2800 Hz`, `2800+ Hz`).
+- **Tempo Tracking (`TempoTracker`):** Always on for Aurora (no toggle). Measures positive dB rises in `bandDb` above `-45 dB` on a fixed `50 Hz` grid over an `8 s` rolling window (`400` steps) and autocorrelates `60–180 BPM` twice per second. Locks after 3 consistent readings, switches after 6 consistent new readings, and applies a smoothed speed factor `(BPM / 120)^0.7` clamped to `0.6..1.5` to colour cycling, zoom flow, and line speed (beat zoom bursts are unscaled).
+- **Render Pipeline (`RoyalRenderer` + `RoyalPreset`):**
+  1. **Warp pass:** Previous frame warped through a `32x24` mesh with per-frame/per-pixel equations and warp shader into an offscreen FBO.
+  2. **Blur passes:** Three downsampled horizontal + vertical blur levels (`blur1`, `blur2`, `blur3`).
+  3. **Overlay pass:** Custom black shape, three wandering custom waves, and center darkening drawn on top.
+  4. **Composite pass:** Preset composite shader (kaleidoscope point mirror + `blur3`) drawn to the screen.
+  5. *(Not ported because invisible in this preset: motion vectors, main waveform at alpha `0.001`, borders at alpha `0`.)*
+- **Settings (`RoyalSettings` / `RoyalSettingsActivity`):**
+  - **Presets:** `Default` (`100%` baseline, `130%` loud limit, `50%` trails), `Punchy`, `Calm`, and `Custom` (automatically remembers your custom tweaks while previewing presets).
+  - **Music tab:** Bass, Voices and mids, Highs (`0–300%`), Beat pulse (`0–300%`), Line speed (`0–300%`), Loud-music limit (`105–295%` or `off` at `300`, default `130%` soft-caps `bass`/`bass_att` and caps beat pulse at `8x`), Sync delay (`0–400 ms`, kept across presets and Reset).
+  - **Look tab:** Overall speed (`10–300%`), Trail length (`0–90%`, default `50%`), Glow (`0–300%`), Mirror (`0–100%`), Brightness (`20–200%`).
+  - **Idle tab:** Idle speed (`0–100%`, default `25%`), Idle brightness (`5–100%`, default `65%`). Activates after ~`1 s` of silence.
+  - **Quality tab:** Frame rate (`60 fps` default or `30 fps`), Picture quality (`Poor 35%`, `Medium 50%`, `Sharp 75%` default — renders at a fraction of screen resolution via `surfaceHolder.setFixedSize` and lets the compositor scale up), and a one-tap **Battery saver (`30 fps` and `50%`)** button. Android Battery Saver forces `30 fps`.
 
-v2.5: automatic tempo, a recorder in the sound check, and a real name in the wallpaper picker (this also contains the tempo work of v2.4).
-- **Tempo** (Aurora only, always on, no setting). `TempoTracker` finds the tempo of the music and the picture speeds up or slows down with it.
-  - How: every analysis step the rises of the three band energies (`MilkAudio.bandDb`) are measured above an 8-bit noise floor
-    (-45 dB, rises under 2 dB ignored) and collected on a fixed 50 Hz grid, so the result does not depend on the frame rate. Twice
-    a second the last 8 seconds are autocorrelated over 60 to 180 BPM (with a mild preference for tempos near 125, so half and
-    double speed are not mixed up). A tempo is accepted after 3 matching readings, followed smoothly, and replaced after 6 readings
-    in a row that agree on a different one. Without a clear beat the tempo is dropped (BPM unknown = normal speed).
-  - Speed: factor = (BPM / 120)^0.7, limited to 0.6 .. 1.5, eased in with a 1.5 s time constant. It multiplies the colour cycling,
-    the zoom flow and the line speed. The beat pulse (zoom burst) is not changed by the tempo. Spectrum is untouched.
-  - Known limits: needs about 6 s of music to lock on; below 60 BPM and above about 170 BPM it may read double or half; music with
-    no drum-like hits (ambient, pads, speech) gives no tempo and the speed stays normal.
-- **Sound check > Tempo card**: BPM found, how clear it is, speed factor. Its timing now uses the real time between ticks (before, a
-  late tick made the tempo read wrong).
-- **Sound check > Record the reaction**: Start, play music, Stop. `ReactionRecorder` keeps the last 5 minutes of music only (silence
-  adds no rows) at 50 rows a second and `ReactionExport` writes `prysm-reaction-<date>.csv` to Downloads/Prysm (the app's own folder
-  on Android 9 or older); "Share the file" sends it. Columns: t_wall, t_music, source, db_bass/mid/treb, bass, mid, treb, bass_att,
-  beat, line_speed, onset, bpm, raw_bpm, confidence, tempo_factor, preceded by # lines with the version, phone and settings. It is fed
-  by the sound check AND by the real wallpaper while it is visible, so music can be recorded while looking at the home screen.
-- **Picker names**: the system wallpaper picker lists two entries, "Spectrum" and "Aurora" (`SpectrumWallpaperService` and
-  `AuroraWallpaperService`, same engine), each with its own name, thumbnail and description; a preview shows the look of the entry
-  previewed. Applying a different entry than before starts in its look; after that the stored mode rules, so the widget still
-  switches the running wallpaper (the picker name then shows the entry that was applied, not the mode). An update of an older
-  install keeps its mode.
-- Tests: `TempoTrackerTest` (13) and `ReactionRecorderTest` (8). Synthetic songs 70 to 170 BPM at 30 to 120 fps: tempo within 4 %,
-  no false tempo on noise, silence or a steady tone, follows a tempo change; the recorder keeps a 50 Hz grid at any frame rate,
-  drops silence, keeps 5 minutes, and ignores a second feeder.
+### Instrument Analysis (v2.7 Phase A)
 
-v2.6: **battery first, then sync.** Battery is a hard requirement of this project: no change may raise battery use.
-- **Power saving when nothing plays** (`RestGovernor`, both looks). The everyday case is a wallpaper on the home screen with
-  silence. Stages by seconds of quiet: under 30 s as before (Aurora 30 fps, Spectrum's idle ribbon now also 30 fps, audio capture
-  on); 30 s to 5 min: 15 fps and the audio capture is released (it keeps an audio effect running in the system); over 5 min: no
-  drawing, the last picture stays on screen. While the capture is off the wallpaper asks `AudioManager.isMusicActive()` every
-  half second and wakes at once when music plays. Becoming visible again also wakes it. With music nothing changes: Aurora keeps its
-  chosen 60 or 30 fps, Spectrum still draws every screen refresh. Spectrum's ribbon still turns with the home screen page: a page
-  change wakes it for 3 s at 30 fps without restarting the capture (its simulation steps are 60 Hz, taken two or four at a time
-  when throttled, up to 7 per frame).
-- **Read the audio every frame.** Before, Aurora read only every other frame at 60 fps (the timer was reset after each read), so
-  it reacted at 30 Hz and about 30 % of the sound was never looked at. Now every frame reads fresh data.
-- **Sync delay** (Aurora, Music tab slider 0 to 400 ms, and Sync check in the sound check). The capture taps the sound before the
-  speaker or earbuds play it (wireless earbuds delay it 100 to 300 ms), so the picture was early. `WaveDelay` holds the waveform back
-  by the set time; the sound check applies the same delay, shows a bar that flashes on every hit the delayed picture sees, and has
-  -50 / -10 / +10 / +50 buttons that save at once. New test sound "Click (sync check)": a click twice a second. The delay is not
-  part of a look or a preset and Reset keeps it. Checked through the real analysis: the kick shows up 50, 150 and 300 ms later at
-  60 fps (within one frame at 30 fps).
-- **Recording:** two new columns, `frame_ms` (length of the drawn frame) and `wave_new` (different waveforms the capture delivered
-  since the previous row), so frame pacing and the real capture rate can be read from a recording.
-- Not done on purpose: a window function in the analysis (Butterchurn's own FFT applies none, so a window would change how the
-  presets react); 90 or 120 fps (a battery cost, it would have to be opt-in).
-- Tests: 36 (tempo 13, recorder 9, governor 7, delay 7). Not run on a phone; the battery saving is counted in frames (60 fps with
-  music = 3600 frames a minute, quiet idle 1800, resting 900, asleep 0), not measured in battery percent.
+Added in v2.7 as **analysis-only** groundwork (does not yet alter what Aurora renders):
+- **Six FFT bands (`MilkAudio.bandSixDb`):** `40–130 Hz`, `130–320 Hz`, `320–1200 Hz`, `1.2–4 kHz`, `4–8 kHz`, `8–16 kHz`. Computed **only** when `MilkAudio.wantSixBands` is true (while Sound Check is open or a reaction recording is running), adding zero cost during normal wallpaper operation.
+- **`InstrumentEngine`:** Detects **kick**, **snare**, and **hi-hat** onsets with decay envelopes (`0..1`) and hit counters, computes four normalized song-relative levels (**bass**, **mids**, **highs**, **energy**), plus **build-up** and **drop** detectors.
+
+---
+
+## Battery & Power Saving
+
+`RestGovernor` controls drawing and audio capture when nothing is playing (both Spectrum and Aurora):
+
+| Quiet Duration | Stage | Frame Rate | Audio Capture | Behaviour |
+|---|---|---|---|---|
+| `< 30 s` | `ACTIVE` | Aurora: `30 fps` (idle)<br>Spectrum: `30 fps` (idle) / screen refresh (active) | Running | Immediate reaction to audio |
+| `30 s – 5 min` | `RESTING` | `15 fps` | Released | Polls `AudioManager.isMusicActive()` every `0.5 s` |
+| `> 5 min` | `SLEEPING` | `0 fps` (no drawing; last frame stays) | Released | Polls `AudioManager.isMusicActive()` every `0.5 s` |
+
+- **Wake triggers:** Music playback starting or the wallpaper becoming visible again immediately resets the governor to `ACTIVE`.
+- **Launcher scroll poke:** Scrolling home-screen pages while `RESTING` or `SLEEPING` pokes Spectrum for `3 s` at `30 fps` so the ribbon rotates smoothly without restarting audio capture.
+
+---
+
+## App Screens, Widget & Shortcuts
+
+All UI screens are built with pure Android framework views using the shared dark-theme helper kit in `Ui.kt`.
+
+- **Home (`ChooserActivity`):** Cards for Spectrum and Aurora (thumbnail, description, `ACTIVE` badge, Apply/Switch, Settings), audio permission banner when missing, quick-switch widget pin card, Sound Check card, and link to Help & diagnostics.
+- **Spectrum Settings (`DiagnosticsActivity`):** Auto/Classic mode switch, balance/look sliders (visible in Auto mode), reset, and link to Help.
+- **Aurora Settings (`RoyalSettingsActivity`):** Preset chips + 4 tabbed categories (`Music`, `Look`, `Idle`, `Quality`), live apply within ~0.5 s.
+- **Picker Gear Target (`ModeSettingsActivity`):** Transparent dispatcher launched by the system wallpaper picker's settings icon; opens `DiagnosticsActivity` or `RoyalSettingsActivity` matching the current `ModeStore` mode.
+- **Mode Switch Dispatcher (`SetupActivity`):** Transparent activity used by the widget, chooser cards, and app shortcuts (`target = "spectrum" | "aurora" | "toggle"`). Switches immediately if active, or requests `RECORD_AUDIO` and opens the system wallpaper preview once if not yet applied.
+- **1x1 Home-Screen Widget (`SwitchWidgetProvider`):** Displays `"Switch to <next look>"` and `"now: <current>"` (or `"Set wallpaper"` before first apply); one tap toggles immediately.
+- **Launcher Icon Shortcuts (`res/xml/shortcuts.xml`):** `Aurora`, `Spectrum`, `Aurora settings`, `Settings` (Spectrum settings).
+
+---
+
+## Sound Check & CSV Reaction Recording
+
+- **Sound Check (`SoundCheckActivity`):** Runs the same `MilkAudio`, `WaveDelay`, `TempoTracker`, `InstrumentEngine`, and `RoyalPreset` pipeline with current Aurora settings:
+  - **Energy card:** Absolute band dB meters (`-90` to `0 dB`) for Bass, Vocals/mids, and Treble.
+  - **Instruments card:** Live bars (`0..1`) and hit counts for Kick, Snare, Hi-hats, 4 levels, Build-up, and Drop.
+  - **Reaction card:** Normalized `bass`, `mid`, `treb` (`1.0x` = average), beat pulse, and line speed.
+  - **Tempo card:** Detected BPM, confidence, and current speed factor.
+  - **Sync check:** Delayed beat-flash bar and `-50` / `-10` / `+10` / `+50 ms` quick-adjust buttons that save `syncMs` immediately.
+  - **Built-in Test Sounds (`TestTones`):** Plays synthesized 4-second loops through `AudioTrack` (`Bass only`, `Vocals only`, `Treble only`, `Bass + Vocals`, `Bass + Treble`, `Vocals + Treble`, `Bass + Vocals + Treble`, `Click (sync check)`, `Quiet, then loud`, `Silence`).
+- **CSV Recording (`ReactionRecorder` & `ReactionExport`):**
+  - Captures non-silent frames on a fixed `50 Hz` grid (up to `15,000` rows / `5 minutes` of music) fed by either Sound Check or the live Aurora wallpaper while visible.
+  - Exports `prysm-reaction-<timestamp>.csv` to `Downloads/Prysm/` (via `MediaStore` on Android 10+, or app external files dir on Android 8–9) with `#` metadata header lines (app version, device, settings) and **34 columns**:
+    `t_wall`, `t_music`, `source`, `db_bass`, `db_mid`, `db_treb`, `bass`, `mid`, `treb`, `bass_att`, `beat`, `line_speed`, `onset`, `bpm`, `raw_bpm`, `confidence`, `tempo_factor`, `frame_ms`, `wave_new`, `hz40_130`, `hz130_320`, `hz320_1200`, `hz1200_4000`, `hz4000_8000`, `hz8000_16000`, `env_kick`, `env_snare`, `env_hats`, `lvl_bass`, `lvl_mids`, `lvl_highs`, `lvl_energy`, `build_up`, `drop`.
+  - Includes a **Share the file** action.
+
+---
+
+## Crash Safety & Diagnostics
+
+`HelpActivity` and `RoyalLog` provide on-device troubleshooting and GPU crash protection:
+
+- **Audio status & capture test:** Shows `RECORD_AUDIO` permission status, runs a live `Visualizer` capture check, and links to Android App Settings.
+- **Breadcrumb stage tracking (`royal_stage.txt`):** Tracks start-up and the first 6 frames (`TRACE_FRAMES`). If a native/GPU crash or kill occurs during a skippable stage (`blur`, `shape`, `waves`, `darken`, `fixedsize`), that effect is automatically disabled on next launch (`fixedsize` falls back to in-app scaling) until **Re-enable all effects** is tapped.
+- **Automatic fallback to Spectrum:** If Aurora crashes with an exception or leaves a pending crash stage, `SwitchableEngine` automatically reverts `ModeStore` to Spectrum so the user is never left in a crash loop or black wallpaper.
+- **Rolling log (`royal_log.txt`):** Uncaught exception handler + diagnostic breadcrumbs (~30 KB retained), viewable and copyable from **Help & diagnostics**.
+
+---
+
+## Project Layout
+
+```text
+app/src/
+├── main/
+│   ├── AndroidManifest.xml
+│   ├── kotlin/com/example/spectrum/
+│   │   ├── SpectrumWallpaperService.kt  # SwitchableEngine + SpectrumWallpaperService + AuroraWallpaperService
+│   │   ├── Wallpapers.kt                # Wallpapers.Kind & ModeStore (SPECTRUM / AURORA)
+│   │   │
+│   │   ├── SpectrumCore.kt              # Pure-Kotlin Spectrum Classic/Auto math, idle ribbon, fades, transforms
+│   │   ├── SpectrumRenderer.kt          # GLES 2.0 1024-column triangle strip + ice.png gradient
+│   │   ├── RenderThread.kt              # Spectrum EGL / 50 Hz audio / 60 Hz sim thread + RestGovernor
+│   │   ├── FftCapture.kt                # Visualizer(0) FFT wrapper with retry & safe fallback
+│   │   ├── TuningStore.kt               # Spectrum Auto/Classic & slider SharedPreferences
+│   │   │
+│   │   ├── RoyalPreset.kt               # MilkDrop "$$$ Royal - Mashup (197)" equations, waves, shape
+│   │   ├── RoyalRenderer.kt             # GLES 2.0 warp -> 3x blur -> shape/waves/darken -> comp pipeline
+│   │   ├── RoyalRenderThread.kt         # Aurora EGL / audio / tempo / recording thread + RestGovernor
+│   │   ├── RoyalSettings.kt             # Aurora presets, sliders, quality, custom slot & sync delay prefs
+│   │   ├── MilkAudio.kt                 # Butterchurn-compatible 1024-pt FFT + 3-band & 6-band dB analysis
+│   │   ├── WaveCapture.kt               # Visualizer(0) 1024-sample waveform wrapper + new-frame tracking
+│   │   ├── WaveDelay.kt                 # Pure-Kotlin ring buffer for 0..400 ms audio-visual sync delay
+│   │   ├── TempoTracker.kt              # Pure-Kotlin 50 Hz onset autocorrelation BPM tracker & speed factor
+│   │   ├── InstrumentEngine.kt          # Pure-Kotlin Phase A kick/snare/hi-hat, levels, build-up & drop
+│   │   ├── RestGovernor.kt              # Pure-Kotlin 3-stage quiet power-saving governor
+│   │   │
+│   │   ├── ChooserActivity.kt           # Launcher home screen (cards, widget pin, sound check, help)
+│   │   ├── DiagnosticsActivity.kt       # Spectrum settings screen (Auto/Classic, sliders)
+│   │   ├── RoyalSettingsActivity.kt     # Aurora settings screen (presets + Music/Look/Idle/Quality tabs)
+│   │   ├── SoundCheckActivity.kt        # Live energy/instrument/reaction/tempo meters, sync & recorder UI
+│   │   ├── HelpActivity.kt              # Audio test, crash fallbacks, and copyable RoyalLog viewer
+│   │   ├── ModeSettingsActivity.kt      # Picker gear-icon router to active mode's settings
+│   │   ├── SetupActivity.kt             # Invisible permission / mode-switch / preview launcher
+│   │   ├── SwitchWidgetProvider.kt      # 1x1 quick-switch home-screen widget
+│   │   ├── TestTones.kt                 # Pure-Kotlin synthetic test loops for Sound Check
+│   │   ├── ReactionRecorder.kt          # Pure-Kotlin 50 Hz, 5-min CSV reaction buffer
+│   │   ├── ReactionExport.kt            # Exports CSV to Downloads/Prysm (MediaStore / app external files)
+│   │   ├── RoyalLog.kt                  # Persistent log, uncaught exception handler & crash-stage disabling
+│   │   └── Ui.kt                        # Shared framework-view dark UI kit (no AndroidX)
+│   └── res/
+│       ├── drawable-nodpi/              # ice.png, spectrum_thumb.png, royal_thumb.png
+│       ├── layout/                      # widget_switch.xml
+│       ├── values/                      # strings.xml
+│       └── xml/                         # spectrum_wallpaper.xml, aurora_wallpaper.xml, shortcuts.xml, switch_widget_info.xml
+└── test/kotlin/com/example/spectrum/
+    ├── SpectrumCoreTest.kt
+    ├── TempoTrackerTest.kt
+    ├── ReactionRecorderTest.kt
+    ├── RestGovernorTest.kt
+    ├── WaveDelayTest.kt
+    └── InstrumentEngineTest.kt
+```
+
+---
+
+## Spectrum 2.0 Port Notes
+
+### Why the original Classic mode looked lopsided (left busy, right quiet)
+Its frequency axis is linear, so the left 30% of the screen holds everything below ~4 kHz while the right half only shows `5.5–10.8 kHz`, where music has little energy. Its tilt weights (`x1` to `x8`) only compensate ~9 dB of a 20–30 dB difference, and the 8-bit `Visualizer` FFT puts quiet treble near the noise floor.
+
+### Fixed compared to the original Spectrum 2.0
+1. **16-bit overflow:** The original stored `weight * (re^2 + im^2)` in a `short`, causing loud treble to wrap and dip/lag. Now saturates at `32767` (`Spectrum.LEGACY_OVERFLOW = true` restores the original overflow quirk; verified bit-identical in `SpectrumCoreTest`).
+2. **Ribbon sizing on modern screens:** The original assumed roughly 1 column per pixel and cropped bass/treble on high-DPI displays. The ribbon now spans the full surface width while keeping bar height proportions.
+3. **Frame-rate independent fades:** Animation steps at a fixed `60 Hz` instead of once per rendered frame (which ran 2x too fast on 120 Hz screens).
+4. **Robust audio capture:** `Visualizer` errors safely fall back to the idle ribbon and retry every 3 s; audio capture is released when hidden or resting.
+5. **Modern platform:** RenderScript replaced by OpenGL ES 2.0, `exported="true"` declarations, runtime `RECORD_AUDIO` request, clean EGL teardown, single-thread state ownership.
+6. **Scroll rotation smoothing:** Launcher page offset rotation uses light easing instead of jumping.
+
+### Intentionally unchanged in Classic mode
+FFT bins `1..126` only (~86 Hz to 10.8 kHz at 44.1 kHz; no sub-bass), linear frequency axis, tilt weights `(bin / 16) + 1`, decay of at most `800` per `20 ms` tick, minimum bar half-height of `1`, four turns of rotation across the launcher scroll range, size pulse `1x` to `3x`, idle ribbon after `3 s` of silence.
+
+---
+
+## Known Limits
+
+- **Global output mix (`Visualizer(0)`):** Not guaranteed on every OEM device or Android version; some players/DRM streams may block capture. If **Test audio** in **Help & diagnostics** reports a failure, the wallpaper stays on its idle animation.
+- **Privacy indicator:** While `Visualizer` is active, Android may display the microphone privacy indicator in the status bar.
+- **Instrument detectors (v2.7 Phase A):**
+  - The snare detector can trigger falsely on kick and hi-hat onsets when the surrounding mix is quiet, because the unwindowed FFT leaks transients into the `1.2–4 kHz` and `4–8 kHz` bands. Kicks and hi-hats are detected reliably in synthetic tests. (A Hann window on the detector path is left for future work; the main Aurora FFT intentionally remains unwindowed to match Butterchurn.)
+  - At very low input levels (peaks below roughly `-25 dB`), 8-bit quantization noise compresses the normalized instrument levels.
+- **Tempo tracker:** Needs ~4–6 s of rhythmic music to lock on; tempos below `60 BPM` or above ~`170 BPM` may lock at double/half speed; non-percussive audio (ambient, pads, speech) leaves speed at `1.0x`.
+- **No 90/120 fps Aurora mode:** Intentionally omitted for battery life (`60 fps` max).
+
+---
+
+## Changelog
+
+### v2.9 — Instruments UI, Phase D shaders, tempo-scaled Sway/Drift & optional 16-bit capture
+- **Phase C (`RoyalSettingsActivity`, `EffectMap`):** Added the **Instruments** tab with starter sets (**Off**, **Trial**, **Gentle**, **Punchy**), **Clear all**, per-source effect picker enforcing hit-only and `(taken)` rules, and 4-step strength controls (**Off / Subtle / Medium / Strong**).
+- **Phase D (`RoyalRenderer`, `EffectMixer`, `EffectMap`):** Added lazy-compiled `compPhaseDProg` for **Shockwave ring** (hit), **Sparkle**, **Scatter** (hit), **Fog**, and **Light rays** (2 extra blurred reads), compiled and executed only when a Phase D effect is assigned and active. Respects Android's reduce-motion setting for Ring and Scatter.
+- **Tempo-scaled Sway/Drift (`EffectMixer`):** Smoothly accumulates phase using detected BPM (`tempoScaleFor(bpm)`, clamped `0.5..1.8`, defaulting to `1.0` when unknown) so BPM transitions never jump.
+- **Optional 16-bit `AudioPlaybackCapture` (`PlaybackCaptureHub`, `PlaybackCaptureService`, `PlaybackCaptureActivity`, `MilkAudio.updateFloat`):** Opt-in, off by default, enabled from **Aurora settings → Quality** (Android 10+ consent dialog + persistent notification with Stop action). Falls back cleanly to 8-bit `Visualizer(0)`.
+
+### v2.8 — Device debug fixes, Hann detector FFT & *Mountains* tempo/build-up tuning
+- Fixed startup `insetsController` crash, stale `STAGE loop 0` breadcrumb, unsupported `setFixedSize()` crash on wallpaper surfaces, 30 s 15 fps lag/wave folding, and `beat`/`q3` spikes after silence (`8x` cap).
+- Added separate Hann-windowed FFT for `bandDb`/`bandSixDb` (leaving Butterchurn's unwindowed `freq[]` untouched) and improved `InstrumentEngine` floor gating and snare/hi-hat balance.
+- Lowered `TempoTracker` minimum BPM to `45`, added 4 independent band onset windows, longer `25 s` lock retention, and harmonic confirmation to prevent `48 ↔ 96 BPM` flips.
+- Added slow loudness and upper-band orchestral fullness trends for `build_up` detection.
+
+### v2.7 — Instruments, Phase A (analysis only)
+Nothing the wallpaper draws has changed. Adds the analysis groundwork for future instrument-driven effects:
+- **Six bands** (`40–130`, `130–320`, `320–1200 Hz`, `1.2–4 kHz`, `4–8 kHz`, `8–16 kHz`) from the same FFT, computed only while a recording runs or Sound Check is open (`MilkAudio.wantSixBands`).
+- **Instrument engine (`InstrumentEngine.kt`):** Kick, snare, and hi-hat detectors with hit envelopes, four song-relative levels (bass, mids, highs, energy), build-up, and drop.
+- **Sound Check:** New "Instruments" card with 9 live bars and hit counts.
+- **Recording:** 15 new CSV columns (the 6 bands and 9 instrument values). Aurora runs `InstrumentEngine` only while recording.
+
+### v2.6 — Battery first, then sync
+- **Power saving when nothing plays (`RestGovernor`):** Quiet <30 s = 30 fps idle with capture on; 30 s–5 min = 15 fps with capture released (`AudioManager.isMusicActive()` polled every 0.5 s); >5 min = no drawing. Launcher page scroll pokes Spectrum for 3 s at 30 fps without restarting capture.
+- **Read audio every frame:** Aurora now reads fresh waveform data on every rendered frame at 60 fps instead of every other frame.
+- **Sync delay (`WaveDelay`):** 0–400 ms delay slider in Aurora's Music tab (preserved across presets and Reset), plus Sound Check flash bar, `-50 / -10 / +10 / +50` quick buttons, and new `"Click (sync check)"` test tone.
+- **Recording:** Added `frame_ms` and `wave_new` columns.
+- **Tests:** 36 tests added/updated across `TempoTrackerTest` (13), `ReactionRecorderTest` (9), `RestGovernorTest` (7), and `WaveDelayTest` (7).
+
+### v2.5 — Automatic tempo, Sound Check recorder, and dual picker names
+- **Tempo (`TempoTracker`):** Always-on BPM detection (`60–180 BPM`) on a 50 Hz onset grid scaling Aurora's colour cycling, zoom flow, and line speed (`(BPM / 120)^0.7`, `0.6..1.5x`).
+- **Sound Check > Tempo card & Record the reaction:** `ReactionRecorder` (50 Hz, non-silent music only, 5-min rolling window) + `ReactionExport` (`Downloads/Prysm/prysm-reaction-<date>.csv` + share). Fed by Sound Check and live Aurora wallpaper.
+- **Picker names:** Restored two picker entries ("Spectrum" via `SpectrumWallpaperService`, "Aurora" via `AuroraWallpaperService`) backed by the same switchable engine.
+
+### v2.3 — Renamed app to Prysm
+- App renamed to **Prysm** (`Spectrum` and `Aurora` looks, `"Prysm switch"` widget). Package/application ID remains `com.example.spectrum` for seamless in-place updates.
+
+### v2.2 — Aurora settings and Sound Check
+- Renamed "Afterglow" to **Aurora** (old `"afterglow"`/`"royal"` keys remain compatible).
+- Presets (`Default`, `Punchy`, `Calm`, `Custom`), step-5 sliders, Loud-music limit slider (`105–295%` or `300 = off`, default `130%`), beat pulse cap (`8x` when limiter is active).
+- Quality defaults raised to `60 fps` and `Sharp 75%` (with `Battery saver: 30 fps and 50%` shortcut).
+- Added `SoundCheckActivity` + `TestTones`.
+
+### v2.1 — Aurora loud-music limiter
+- Soft-limited bass and smoothed bass above `1.0` to `1.3` (`RoyalPreset.loudCap`) so loud sections keep crisp lines instead of smearing.
+
+### v2.0 — Single switchable wallpaper engine & adaptive icon
+- Consolidated into a single `SwitchableEngine` controlled by `ModeStore` so the home-screen widget and app switch looks instantaneously without reopening the system picker.
+- Added automatic crash fallback from Aurora to Spectrum (`RoyalLog`).
+- Added adaptive + monochrome launcher icon and `ModeSettingsActivity`.
+
+### v1.9 — New dark UI front end
+- Rebuilt all screens using a shared framework-view UI kit (`Ui.kt`): `ChooserActivity` cards, `RoyalSettingsActivity` presets/tabs, `DiagnosticsActivity` groups, and `HelpActivity`.
+
+### v1.6 – v1.8 — Second wallpaper ("Royal Mashup 197"), chooser, widget, crash diagnostics
+- Ported MilkDrop preset `$$$ Royal - Mashup (197)` to OpenGL ES 2.0 (`RoyalRenderer`, `RoyalPreset`, `MilkAudio`, `WaveCapture`, `RoyalSettings`).
+- Added `ChooserActivity`, `SwitchWidgetProvider` (1x1 widget), launcher shortcuts, surface resolution scaling (`35% / 50% / 75%`), idle drift/dimming, and `RoyalLog` crash-stage fallback.
+
+### v1.5 — Spectrum Auto volume normalization & contrast
+- Scaled display to the loudest bars (top 4) with near-silence fade instead of blowing up 8-bit noise; added **Contrast** slider (default `70%`).
+
+### v1.4 — Equal-width bars & height percentages
+- Always **128 bars of 8 columns** on a warped log scale (`16%` bass, `54%` vocals, `30%` treble); sliders changed to height percentages (`Bass 25%`, `Vocals 100%`, `Treble 100%`).
+
+### v1.3 — Spectrum Auto
+- Introduced Spectrum Auto (`4.5 dB/octave` tilt around `1 kHz`, zone levels, automatic height, 1024-sample capture, settings sliders, and Auto/Classic switch). Removed v1.1 balanced waveform-like analyzer.
+
+### v1.2 — Restored original Classic Spectrum default
+- Restored original linear FFT (`1..126`, 512-sample capture, x1–x8 tilt, decay 800/tick) as default.
+
+### v1.1 — Direct preview launch & audio test screen
+- Launcher opens audio permission check and system wallpaper preview directly; moved audio test to settings/shortcut.

@@ -8,6 +8,7 @@ import android.opengl.EGLContext
 import android.opengl.EGLDisplay
 import android.opengl.EGLSurface
 import android.os.PowerManager
+import android.provider.Settings
 import android.view.SurfaceHolder
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
@@ -20,12 +21,12 @@ import kotlin.math.exp
  *
  *  - 60 fps by default (30 from the settings, in Android's Battery saver, and while nothing plays).
  *  - While nothing plays the picture drifts slowly and dims (see [RoyalSettings.Settings.idleSpeedPct]). The longer
- *    it is quiet the less work is done ([RestGovernor]): after 30 s 15 fps and no audio capture, after 5 min no
- *    drawing at all, until Android says music plays again.
+ *    it is quiet the less work is done ([RestGovernor]): after 30 s audio capture is released (keeping 30 fps so
+ *    animation stays smooth), after 5 min no drawing at all, until Android says music plays again.
  *  - Audio is read every frame (fresh data for every picture), analysed like Butterchurn, optionally held back by
  *    the sync delay ([WaveDelay]) and then adjusted by the sensitivity sliders before it reaches the preset.
- *  - The tempo of the music is tracked ([TempoTracker]) and scales the speed of the lines, the zoom flow and the
- *    colour cycling ("Tempo follow" setting, 0 = off).
+ *  - The tempo of the music is tracked automatically ([TempoTracker]) and scales the speed of the lines, the zoom
+ *    flow and the colour cycling.
  */
 class RoyalRenderThread(
     private val context: Context,
@@ -57,7 +58,7 @@ class RoyalRenderThread(
             egl = Egl(holder)
             RoyalLog.stage("shaders")
             renderer = RoyalRenderer().also { it.init() }
-            RoyalLog.stage("loop")
+            RoyalLog.stageOk()   // do not leave a stale stage if the process is killed while hidden/waiting
             loop(egl, renderer, capture)
         } catch (t: Throwable) {
             RoyalLog.error("render thread stopped", t)
@@ -83,14 +84,21 @@ class RoyalRenderThread(
         var captureOn = false
         var musicPollNs = 0L
         val recordValues = FloatArray(ReactionRecorder.VALUES)
-        // phase A instruments: analysed only while a recording is running (no visual change, no cost otherwise)
+        // instruments: analysed only while recording or when an effect mapping is active and audio plays
         val instruments = InstrumentEngine()
+        val mixer = EffectMixer()
+        var effectMap = EffectMap.Mapping.EMPTY
+        var reduceMotion = false
         var instrumentsOn = false
         val wave = ByteArray(MilkAudio.FFT_SIZE)
+        val floatWave = FloatArray(MilkAudio.FFT_SIZE)
         java.util.Arrays.fill(wave, 0x80.toByte())
         val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
 
         var settings = RoyalSettings.read(context)
+        renderer.internalScale = RoyalSettings.scaleFor(settings.quality)
+        effectMap = EffectMap.parse(settings.effectMap)
+        reduceMotion = isReduceMotion()
         var saver = false
         var settingsNs = 0L
         var wasVisible = false
@@ -114,7 +122,7 @@ class RoyalRenderThread(
                 capture.start()
                 captureOn = true
                 RoyalLog.log("audio: ${capture.status}")
-                RoyalLog.stage("loop")
+                if (firstFrameLogged) RoyalLog.stageOk() else RoyalLog.stage("loop")
                 wasVisible = true
                 lastNs = System.nanoTime()
                 tempo.reset(); tempoSmoother.reset(); gov.wake(); delay.clear()
@@ -129,12 +137,14 @@ class RoyalRenderThread(
             if (frameStart - settingsNs > 500_000_000L) {
                 settingsNs = frameStart
                 settings = RoyalSettings.read(context)
+                effectMap = EffectMap.parse(settings.effectMap)
+                reduceMotion = isReduceMotion()
                 saver = power?.isPowerSaveMode == true
                 renderer.trailSub = 0.5f - 0.002f * settings.trailsPct
                 renderer.glow = settings.glowPct / 100f
                 renderer.mirror = settings.mirrorPct / 100f
-                // if the system scaling of the surface was switched off after a crash, scale inside the app instead
-                renderer.internalScale = if (RoyalLog.isDisabled("fixedsize")) RoyalSettings.scaleFor(settings.quality) else 1f
+                // always scale offscreen passes inside the renderer (WallpaperService rejects setFixedSize)
+                renderer.internalScale = RoyalSettings.scaleFor(settings.quality)
             }
 
             // power: the longer nothing plays, the less work is done (see RestGovernor)
@@ -157,33 +167,50 @@ class RoyalRenderThread(
                 continue
             }
 
-            // frame rate: chosen rate, 30 in Battery saver and while idle (the picture is slow then anyway), 15 when resting
-            fps = gov.fpsLimit(if (saver || activity < 0.05) 30 else settings.fps)
+            // frame rate: chosen rate, 30 in Battery saver and while idle/resting (never 15 fps, which stutters
+            // and breaks the wave curve geometry; audio capture is still released after 30 s by RestGovernor).
+            fps = if (saver || activity < 0.05) 30 else settings.fps
             frameNs = 1_000_000_000L / fps
 
-            // audio: read every frame (fresh data for every picture), held back by the sync delay if one is set
+            // audio: optional 16-bit AudioPlaybackCapture when enabled, otherwise default 8-bit Visualizer(0)
             var waveNew = 0f
-            if (captureOn) {
-                if (!capture.poll(wave)) java.util.Arrays.fill(wave, 0x80.toByte())   // no audio = silence
-                else if (capture.lastWasNew) waveNew = 1f
+            val useFloatPcm = PlaybackCaptureHub.active && PlaybackCaptureHub.readLatestFloat(floatWave)
+            if (useFloatPcm) {
+                if (PlaybackCaptureHub.lastWasNew) waveNew = 1f
+                delay.clear()
             } else {
-                java.util.Arrays.fill(wave, 0x80.toByte())
+                if (captureOn) {
+                    if (!capture.poll(wave)) java.util.Arrays.fill(wave, 0x80.toByte())   // no audio = silence
+                    else if (capture.lastWasNew) waveNew = 1f
+                } else {
+                    java.util.Arrays.fill(wave, 0x80.toByte())
+                }
             }
             var source = wave
-            if (settings.syncMs > 0 && captureOn) {
+            if (!useFloatPcm && settings.syncMs > 0 && captureOn) {
                 delay.push(frameStart, wave)
                 if (delay.get(frameStart - settings.syncMs * 1_000_000L, delayed)) source = delayed
-            } else {
+            } else if (!useFloatPcm) {
                 delay.clear()
             }
-            audio.wantSixBands = ReactionRecorder.recording
-            audio.update(source, capture.samplingRateHz, fps.toDouble())
+            val needInstruments = ReactionRecorder.recording || (effectMap.isNotEmpty && !audio.isIdle)
+            audio.wantSixBands = needInstruments
+            if (useFloatPcm) {
+                audio.updateFloat(floatWave, PlaybackCaptureHub.sampleRateHz, fps.toDouble())
+            } else {
+                audio.update(source, capture.samplingRateHz, fps.toDouble())
+            }
             if (audio.isIdle) tempo.reset() else tempo.update(audio.bandDb, dt)
-            if (ReactionRecorder.recording) {
-                if (!instrumentsOn) { instruments.reset(); instrumentsOn = true }
+            if (needInstruments) {
+                if (!instrumentsOn) { instruments.reset(); mixer.reset(); instrumentsOn = true }
                 instruments.update(audio.bandSixDb, audio.bandDb, !audio.isSounding, dt, tempo.bpm)
             } else {
                 instrumentsOn = false
+            }
+            val fxOut = if (effectMap.isNotEmpty && audio.isSounding) {
+                mixer.update(effectMap, instruments, dt, reduceMotion, tempo.bpm)
+            } else {
+                null
             }
 
             // music <-> idle, smoothed: quick to wake up, slow to fall asleep
@@ -197,7 +224,7 @@ class RoyalRenderThread(
             // tempo: slow songs move the picture more slowly, fast songs faster (1.0 when the beat is unknown),
             // eased so a new tempo never makes the picture jerk
             val tempoFactor = tempoSmoother.step(tempo.speedFactor, dt)
-            simTime += dt * (settings.motionPct / 100.0) * speedFactor * tempoFactor
+            simTime += dt * (settings.motionPct / 100.0) * speedFactor * tempoFactor * (fxOut?.speedMul ?: 1.0)
 
             // sensitivity: how far each band moves away from its average (1.0 = as the preset expects)
             levels.bass = RoyalSettings.react(audio.bass, settings.bassPct)
@@ -205,20 +232,27 @@ class RoyalRenderThread(
             levels.treb = RoyalSettings.react(audio.treb, settings.trebPct)
             levels.bassAtt = RoyalSettings.react(audio.bassAtt, settings.bassPct)
 
-            // per-frame motion is compensated so 30 and 60 fps move at the same speed
-            val fpsComp = 60.0 / fps
+            // per-frame zoom flow is compensated so 30 and 60 fps flow at the same speed (clamped to avoid jumps).
+            // waveSpeed is NOT multiplied by fpsComp: w.xs/w.ys integrate across 512 vertices inside ONE frame,
+            // so scaling waveSpeed up at lower fps causes adjacent vertices to jump > pi rad and fold into hatched diamonds.
+            val fpsComp = (60.0 / fps).coerceIn(1.0, 2.0)
             renderer.setPresetTuning(
                 punch = settings.punchPct / 100.0,
                 flow = speedFactor * tempoFactor * fpsComp,
-                waveSpeed = settings.waveSpeedPct / 100.0 * speedFactor * tempoFactor * fpsComp,
+                waveSpeed = settings.waveSpeedPct / 100.0 * speedFactor * tempoFactor,
                 loudCap = RoyalSettings.loudCapFor(settings)
+            )
+            renderer.setInstrumentMultipliers(
+                warpMul = fxOut?.warpMul ?: 1.0,
+                waveSizeMul = fxOut?.sizeMul ?: 1.0,
+                waveAmountMul = fxOut?.amountMul ?: 1.0
             )
             renderer.bright = (settings.brightPct / 100.0 * brightFactor).toFloat()
 
             val size = egl.size()
             if (size[0] > 0 && size[1] > 0) {
                 renderer.resize(size[0], size[1])
-                renderer.draw(audio, levels, simTime)
+                renderer.draw(audio, levels, simTime, fxOut)
                 if (ReactionRecorder.recording) {
                     val v = recordValues
                     v[ReactionRecorder.V_DB_BASS] = audio.bandDb[0].toFloat(); v[ReactionRecorder.V_DB_MID] = audio.bandDb[1].toFloat(); v[ReactionRecorder.V_DB_TREB] = audio.bandDb[2].toFloat()
@@ -242,6 +276,12 @@ class RoyalRenderThread(
                 try { sleep((remainingNs - 1_000_000L) / 1_000_000L) } catch (ignored: InterruptedException) {}
             }
         }
+    }
+
+    private fun isReduceMotion(): Boolean = try {
+        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    } catch (ignored: Exception) {
+        false
     }
 
     private class Egl(holder: SurfaceHolder) {

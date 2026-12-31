@@ -5,13 +5,11 @@ import android.content.SharedPreferences
 import android.os.Handler
 import android.os.Looper
 import android.service.wallpaper.WallpaperService
-import android.util.DisplayMetrics
 import android.view.SurfaceHolder
-import android.view.WindowManager
 
 /**
  * The live wallpaper of the app, with two modes: Spectrum (the original look, full resolution) and Aurora
- * (the MilkDrop preset port, drawn on a smaller surface that the system scales up to save power).
+ * (the MilkDrop preset port, whose offscreen passes render at a reduced resolution and upscale in the final pass).
  * The mode comes from [ModeStore]; when it changes the running engine swaps its render thread on the spot, so the
  * widget and the app can switch without the system wallpaper picker.
  *
@@ -38,20 +36,11 @@ open class SpectrumWallpaperService : WallpaperService() {
         private var rotation = 0f
         private var hasSurface = false
         private var mode = Wallpapers.Kind.SPECTRUM
-        private var fixedActive = false
-        private var wantedW = 0
-        private var wantedH = 0
-        private var windowStart = 0L
-        private var requests = 0
         private val handler = Handler(Looper.getMainLooper())
 
         private val modePrefs: SharedPreferences = applicationContext.getSharedPreferences(ModeStore.FILE, Context.MODE_PRIVATE)
-        private val auroraPrefs: SharedPreferences = applicationContext.getSharedPreferences(RoyalSettings.FILE, Context.MODE_PRIVATE)
         private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            when (key) {
-                ModeStore.KEY -> onModeChanged()
-                "quality" -> if (mode == Wallpapers.Kind.AURORA && hasSurface) applySurfaceSize(force = true)
-            }
+            if (key == ModeStore.KEY) onModeChanged()
         }
 
         override fun onCreate(surfaceHolder: SurfaceHolder) {
@@ -65,7 +54,6 @@ open class SpectrumWallpaperService : WallpaperService() {
             }
             RoyalLog.log("engine created (preview=$isPreview, mode=${mode.key})")
             modePrefs.registerOnSharedPreferenceChangeListener(listener)
-            auroraPrefs.registerOnSharedPreferenceChangeListener(listener)
             if (!isPreview) SwitchWidgetProvider.refresh(applicationContext)
         }
 
@@ -73,19 +61,6 @@ open class SpectrumWallpaperService : WallpaperService() {
             super.onSurfaceCreated(holder)
             hasSurface = true
             startMode()
-        }
-
-        override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-            super.onSurfaceChanged(holder, format, width, height)
-            if (mode != Wallpapers.Kind.AURORA) return
-            try {
-                // e.g. after a rotation the screen shape changed: keep the surface at the chosen fraction of it
-                val dm = realMetrics()
-                val screenLandscape = dm.widthPixels > dm.heightPixels
-                if ((width > height) != screenLandscape) applySurfaceSize(force = true)
-            } catch (t: Throwable) {
-                RoyalLog.error("surface change handling failed", t)
-            }
         }
 
         override fun onSurfaceDestroyed(holder: SurfaceHolder) {
@@ -109,7 +84,6 @@ open class SpectrumWallpaperService : WallpaperService() {
 
         override fun onDestroy() {
             modePrefs.unregisterOnSharedPreferenceChangeListener(listener)
-            auroraPrefs.unregisterOnSharedPreferenceChangeListener(listener)
             stopThreads()
             super.onDestroy()
         }
@@ -150,13 +124,11 @@ open class SpectrumWallpaperService : WallpaperService() {
             stopThreads()
             try {
                 if (mode == Wallpapers.Kind.AURORA) {
-                    applySurfaceSize(force = true)
                     aurora = RoyalRenderThread(applicationContext, surfaceHolder) { handler.post { auroraFailed() } }.also {
                         it.setVisible(isVisible)
                         it.start()
                     }
                 } else {
-                    restoreFullSize()
                     spectrum = RenderThread(applicationContext, surfaceHolder).also {
                         it.setRotation(rotation)
                         it.setVisible(isVisible)
@@ -173,41 +145,6 @@ open class SpectrumWallpaperService : WallpaperService() {
             RoyalLog.error("Aurora stopped, switching back to Spectrum")
             ModeStore.set(applicationContext, Wallpapers.Kind.SPECTRUM)   // the listener swaps the thread
             if (isPreview) { mode = Wallpapers.Kind.SPECTRUM; if (hasSurface) startMode() }   // a preview ignores the listener
-        }
-
-        // ---- surface size: Aurora draws on a smaller surface, Spectrum on the full one ----
-
-        private fun realMetrics(): DisplayMetrics {
-            val dm = DisplayMetrics()
-            @Suppress("DEPRECATION")
-            (getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(dm)
-            return dm
-        }
-
-        private fun restoreFullSize() {
-            if (!fixedActive) return
-            fixedActive = false
-            wantedW = 0; wantedH = 0
-            surfaceHolder.setSizeFromLayout()
-        }
-
-        private fun applySurfaceSize(force: Boolean) {
-            if (RoyalLog.isDisabled("fixedsize")) return   // switched off after a crash, the renderer scales instead
-            val dm = realMetrics()
-            val scale = RoyalSettings.scaleFor(RoyalSettings.read(applicationContext).quality)
-            val w = ((dm.widthPixels * scale).toInt() and 1.inv()).coerceAtLeast(16)
-            val h = ((dm.heightPixels * scale).toInt() and 1.inv()).coerceAtLeast(16)
-            if (force || w != wantedW || h != wantedH) {
-                // loop guard: never more than 6 size requests within 3 seconds
-                val now = android.os.SystemClock.elapsedRealtime()
-                if (now - windowStart > 3000) { windowStart = now; requests = 0 }
-                if (++requests > 6) { RoyalLog.log("size request loop stopped"); return }
-                wantedW = w; wantedH = h
-                RoyalLog.stage("fixedsize")
-                surfaceHolder.setFixedSize(w, h)
-                fixedActive = true
-                RoyalLog.log("surface size requested: ${w}x$h")
-            }
         }
     }
 }

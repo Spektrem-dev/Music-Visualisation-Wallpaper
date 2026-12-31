@@ -44,13 +44,16 @@ class WaveCapture(private val context: Context) {
             val size = MilkAudio.FFT_SIZE.coerceIn(range[0], range[1])
             v.setEnabled(false)
             v.setCaptureSize(size)
+            // Keep SCALING_MODE_NORMALIZED (Android default): SCALING_MODE_AS_PLAYED attenuates the 8-bit
+            // waveform by the device media volume, causing treble/clicks/quiet music to vanish below the
+            // quantization floor at normal listening volumes (verified at 6/16 speaker volume on Nothing A142).
             v.setEnabled(true)
             raw = ByteArray(size)
             prev = ByteArray(size)
             val milliHz = v.getSamplingRate()
             samplingRateHz = if (milliHz > 0) milliHz / 1000 else 44100
             viz = v
-            status = "capturing (waveform size $size)"
+            status = "capturing (waveform size $size, normalized)"
             true
         } catch (t: Throwable) {
             status = "Visualizer(0) failed: ${t.javaClass.simpleName}: ${t.message}"

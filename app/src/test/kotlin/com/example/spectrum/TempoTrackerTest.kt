@@ -154,4 +154,86 @@ class TempoTrackerTest {
         s.reset()
         assertEquals(1.0, s.value, 0.0)
     }
+
+    /**
+     * Simulates Interstellar "Mountains": a quiet crisp background tick/tambour every 1.25 s (48 BPM)
+     * in the treble band underneath huge slow non-periodic organ/string swells in bass and mids.
+     */
+    @Test fun mountainsBackgroundTickUnderLoudSwells() {
+        val tr = TempoTracker()
+        val rnd = Random(19)
+        val dt = 1.0 / 38.0                                              // phone-like ~26 ms tick
+        val db = DoubleArray(3)
+        var t = 0.0
+        while (t < 20.0) {
+            val swell = 0.5 + 0.5 * kotlin.math.sin(0.37 * t + 0.4 * kotlin.math.sin(0.19 * t))
+            val sinceTick = t % 1.25
+            val tick = 10.0 * kotlin.math.exp(-sinceTick / 0.03)
+            db[0] = -40.0 + 32.0 * swell + rnd.nextDouble() * 0.8        // huge organ bass swell
+            db[1] = -38.0 + 28.0 * swell + rnd.nextDouble() * 0.8        // huge string/brass mid swell
+            db[2] = -42.0 + tick + rnd.nextDouble() * 0.5                // quiet background tick/tambour
+            tr.update(db, dt)
+            t += dt
+        }
+        assertTrue("expected ~48 BPM tick, got bpm=${tr.bpm} raw=${tr.rawBpm} conf=${tr.confidence}",
+            abs(tr.bpm - 48.0) < 3.0 || abs(tr.bpm - 96.0) < 5.0)
+    }
+
+    /** Simulates a quiet background tambour/tick at 96 BPM in treble under huge bass/mid swells. */
+    @Test fun mountains96BpmTambourUnderSwells() {
+        val tr = TempoTracker()
+        val rnd = Random(23)
+        val dt = 1.0 / 38.0
+        val db = DoubleArray(3)
+        var t = 0.0
+        val period = 60.0 / 96.0
+        while (t < 20.0) {
+            val swell = 0.5 + 0.5 * kotlin.math.sin(0.29 * t)
+            val tick = 9.0 * kotlin.math.exp(-(t % period) / 0.03)
+            db[0] = -35.0 + 30.0 * swell + rnd.nextDouble() * 0.8
+            db[1] = -35.0 + 26.0 * swell + rnd.nextDouble() * 0.8
+            db[2] = -40.0 + tick + rnd.nextDouble() * 0.5
+            tr.update(db, dt)
+            t += dt
+        }
+        assertTrue("expected ~96 BPM, got bpm=${tr.bpm} raw=${tr.rawBpm} conf=${tr.confidence}",
+            abs(tr.bpm - 96.0) < 4.0)
+    }
+
+    /** Simulates a solo treble hi-hat pattern (4 hits/sec = 120 BPM 8ths) with nothing in bass/mids. */
+    @Test fun trebleOnlyHiHatsFindTempo() {
+        val tr = TempoTracker()
+        val dt = 1.0 / 38.0
+        val db = DoubleArray(3)
+        var t = 0.0
+        while (t < 15.0) {
+            val hat = 22.0 * kotlin.math.exp(-(t % 0.25) / 0.02)
+            db[0] = -70.0
+            db[1] = -60.0
+            db[2] = -42.0 + hat
+            tr.update(db, dt)
+            t += dt
+        }
+        assertTrue("expected ~120 BPM (8ths), got bpm=${tr.bpm} raw=${tr.rawBpm} conf=${tr.confidence}",
+            abs(tr.bpm - 120.0) < 5.0)
+    }
+
+    /** Simulates a 120 BPM kick track with phone-like jittered ~26 ms frames. */
+    @Test fun finds120BpmWithJittered26msFrames() {
+        val tr = TempoTracker()
+        val rnd = Random(31)
+        val db = DoubleArray(3)
+        var t = 0.0
+        while (t < 12.0) {
+            val dt = 0.021 + rnd.nextDouble() * 0.012                    // 21..33 ms jitter (~38 fps)
+            val kick = 30.0 * kotlin.math.exp(-(t % 0.5) / 0.06)
+            db[0] = -40.0 + kick
+            db[1] = -48.0 + 0.2 * kick
+            db[2] = -55.0
+            tr.update(db, dt)
+            t += dt
+        }
+        assertTrue("expected ~120 BPM, got bpm=${tr.bpm} raw=${tr.rawBpm} conf=${tr.confidence}",
+            abs(tr.bpm - 120.0) < 4.0)
+    }
 }

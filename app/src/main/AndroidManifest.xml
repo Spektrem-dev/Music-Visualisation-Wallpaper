@@ -7,6 +7,10 @@
     <!-- Visualizer on the output mix needs both -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Optional 16-bit AudioPlaybackCapture foreground service (off by default, Android 10+) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:allowBackup="true"
@@ -106,5 +110,18 @@
             android:name=".DiagnosticsActivity"
             android:exported="true"
             android:label="@string/audio_test_title" />
+
+        <!-- Transparent consent launcher for optional 16-bit AudioPlaybackCapture -->
+        <activity
+            android:name=".PlaybackCaptureActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Optional foreground service for 16-bit AudioPlaybackCapture (off by default) -->
+        <service
+            android:name=".PlaybackCaptureService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
     </application>
 </manifest>

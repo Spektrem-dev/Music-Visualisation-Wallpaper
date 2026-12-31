@@ -57,6 +57,14 @@ class RoyalPreset {
     /** Speed of the three wandering lines: speed = .8 * bass_att * waveSpeed. */
     var waveSpeed = 1.0
 
+    // ---- Phase B instrument multipliers (1.0 = exact original preset) ----
+    /** Multiplier for the feedback warp displacement in [warpMesh]. */
+    var warpMul = 1.0
+    /** Multiplier for how far the three custom waves wander from screen centre. */
+    var waveSizeMul = 1.0
+    /** Multiplier for the audio wobble amplitude of the three custom waves. */
+    var waveAmountMul = 1.0
+
     /**
      * Loud-music limiter for the three wandering lines (1.3 by default, 0 = off = exactly the original preset).
      * In the original the line speed grows with the smoothed bass without any limit, and when the music is loud
@@ -93,6 +101,8 @@ class RoyalPreset {
         sample2 -= sample2 * edge * equal(stickybit, 0.0)
         diff = if (abs(equal(stickybit, 1.0)) > 0.00001) div(basssum, div(volavg2, sample2)) else 0.0
         diff = if (abs(equal(stickybit, 0.0)) > 0.00001) div(basssum, div(volavg, sample1)) else diff
+        // Guard against extreme spikes (100x-350x) when dividing by a near-zero average right after silence.
+        if (loudCap > 1.0) diff = diff.coerceIn(0.0, 8.0)
         q3 = diff
         bit2 = mod(time, 2.0)
         difftime += 0.03 * diff
@@ -129,10 +139,11 @@ class RoyalPreset {
                 i = (i - cx) / 1.0 + cx
                 x = (x - cy) / 1.0 + cy
                 if (warp != 0.0) {
-                    i += 0.0035 * warp * sin(0.333 * n + l * (p * m - r * a))
-                    x += 0.0035 * warp * cos(0.375 * n - l * (p * g + r * u))
-                    i += 0.0035 * warp * cos(0.753 * n - l * (p * u - r * g))
-                    x += 0.0035 * warp * sin(0.825 * n + l * (p * m + r * a))
+                    val wAmt = 0.0035 * warp * warpMul
+                    i += wAmt * sin(0.333 * n + l * (p * m - r * a))
+                    x += wAmt * cos(0.375 * n - l * (p * g + r * u))
+                    i += wAmt * cos(0.753 * n - l * (p * u - r * g))
+                    x += wAmt * sin(0.825 * n + l * (p * m + r * a))
                 }
                 // rot = 0 -> rotation is the identity; dx = dy = 0
                 i = (i - 0.5) / ax + 0.5
@@ -166,7 +177,7 @@ class RoyalPreset {
         val samples = 512
         val bassAtt = limited(bassAtt)
         val bass = limited(bass)
-        val scale = 0.004   // .004 * scaling(1) * wave_scale(1)
+        val scale = 0.004 * waveAmountMul   // .004 * scaling(1) * wave_scale(1)
         val yMul = if (w.index == 0) 0.12 else 0.14
         val rF = doubleArrayOf(1.22, 1.322, 1.622)[w.index]
         val gF = doubleArrayOf(1.307, 1.5407, 1.2407)[w.index]
@@ -184,6 +195,10 @@ class RoyalPreset {
             y = 0.8 * y + 0.1
             if (w.index == 1) { x = 0.6 * x + 0.2; y = 0.6 * y + 0.2 }
             if (w.index == 2) { x = 0.25 * x + 0.375; y = 0.25 * y + 0.375 }
+            if (waveSizeMul != 1.0) {
+                x = 0.5 + (x - 0.5) * waveSizeMul
+                y = 0.5 + (y - 0.5) * waveSizeMul
+            }
             val r = 0.5 * sin(rF * time) + 0.6
             val g = 0.4 + 0.4 * sin(gF * time + 2 * y)
             val b = 0.4 + 0.4 * sin(bF * time + 2 * x)

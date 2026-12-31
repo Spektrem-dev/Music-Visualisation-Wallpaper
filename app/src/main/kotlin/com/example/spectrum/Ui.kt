@@ -5,12 +5,15 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -46,6 +49,12 @@ fun Context.rounded(color: Int, radiusDp: Int, stroke: Int = 0): GradientDrawabl
     if (stroke != 0) setStroke(dp(1), stroke)
 }
 
+fun ripple(content: Drawable, color: Int = Color.parseColor("#33FFFFFF")): RippleDrawable =
+    RippleDrawable(ColorStateList.valueOf(color), content, null)
+
+fun Context.rippleRounded(fillColor: Int, radiusDp: Int, stroke: Int = 0, rippleColor: Int = Color.parseColor("#33FFFFFF")): Drawable =
+    ripple(rounded(fillColor, radiusDp, stroke), rippleColor)
+
 fun Context.label(text: String, sizeSp: Float = 14f, color: Int = Ui.TEXT, bold: Boolean = false): TextView =
     TextView(this).apply {
         this.text = text
@@ -64,7 +73,9 @@ fun LinearLayout.add(child: View, topDp: Int = 0, context: Context = this.contex
 
 /** Standard screen: dark background, header with a back arrow, scrolling column. [build] fills the column. */
 fun Activity.screen(title: String, subtitle: String? = null, back: Boolean = true, build: LinearLayout.() -> Unit) {
+    @Suppress("DEPRECATION")
     window.statusBarColor = Ui.BG
+    @Suppress("DEPRECATION")
     window.navigationBarColor = Ui.BG
     val column = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
@@ -72,16 +83,21 @@ fun Activity.screen(title: String, subtitle: String? = null, back: Boolean = tru
     }
     val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
     if (back) {
-        header.addView(label("←", 26f).apply {
-            setPadding(dp(4), dp(8), dp(16), dp(8))
+        header.addView(label("←", 22f).apply {
+            gravity = Gravity.CENTER
+            minWidth = dp(48)
+            minHeight = dp(48)
+            background = rippleRounded(Color.TRANSPARENT, 24)
             contentDescription = "Back"
+            isClickable = true
+            isFocusable = true
             setOnClickListener { finish() }
-        })
+        }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { rightMargin = dp(6) })
     }
     val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     titles.addView(label(title, 24f, bold = true))
     if (subtitle != null) titles.addView(label(subtitle, 13f, Ui.MUTED))
-    header.addView(titles)
+    header.addView(titles, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
     column.add(header, 4)
     column.build()
 
@@ -102,11 +118,18 @@ fun Activity.screen(title: String, subtitle: String? = null, back: Boolean = tru
         }
     }
     setContentView(root)
+    // Must be called after setContentView() so DecorView is initialized before PhoneWindow.getInsetsController().
+    if (Build.VERSION.SDK_INT >= 30) {
+        window.insetsController?.setSystemBarsAppearance(
+            0,
+            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        )
+    }
 }
 
-fun Context.card(): LinearLayout = LinearLayout(this).apply {
+fun Context.card(strokeColor: Int = 0): LinearLayout = LinearLayout(this).apply {
     orientation = LinearLayout.VERTICAL
-    background = rounded(Ui.CARD, 16)
+    background = rounded(Ui.CARD, 16, strokeColor)
     setPadding(dp(16), dp(14), dp(16), dp(14))
 }
 
@@ -116,7 +139,7 @@ fun Context.primaryButton(text: String, accent: Int, onClick: () -> Unit): Butto
     textSize = 15f
     setTypeface(typeface, Typeface.BOLD)
     setTextColor(Ui.ON_ACCENT)
-    background = rounded(accent, 14)
+    background = rippleRounded(accent, 14, rippleColor = Color.parseColor("#33000000"))
     stateListAnimator = null
     minHeight = dp(48)
     minimumHeight = dp(48)
@@ -128,7 +151,7 @@ fun Context.secondaryButton(text: String, onClick: () -> Unit): Button = Button(
     isAllCaps = false
     textSize = 15f
     setTextColor(Ui.TEXT)
-    background = rounded(Color.TRANSPARENT, 14, Ui.LINE)
+    background = rippleRounded(Color.TRANSPARENT, 14, Ui.LINE)
     stateListAnimator = null
     minHeight = dp(48)
     minimumHeight = dp(48)
@@ -205,15 +228,19 @@ fun Context.segmented(labels: List<String>, selected: Int, accent: Int, onSelect
     fun paint(sel: Int) {
         for ((i, t) in items.withIndex()) {
             val on = i == sel
-            t.background = if (on) rounded(accent, 11) else null
+            t.isSelected = on
+            t.background = if (on) rippleRounded(accent, 11, rippleColor = Color.parseColor("#33000000"))
+            else rippleRounded(Color.TRANSPARENT, 11)
             t.setTextColor(if (on) Ui.ON_ACCENT else Ui.TEXT)
             t.setTypeface(null, if (on) Typeface.BOLD else Typeface.NORMAL)
         }
     }
     for ((i, text) in labels.withIndex()) {
-        val t = label(text, 14f).apply {
+        val t = label(text, 13.5f).apply {
             gravity = Gravity.CENTER
             minHeight = dp(44)
+            isClickable = true
+            isFocusable = true
             setPadding(dp(6), dp(10), dp(6), dp(10))
             setOnClickListener { paint(i); onSelect(i) }
         }
@@ -229,7 +256,12 @@ class ChipRow(val view: HorizontalScrollView, private val chips: List<TextView>,
     fun select(index: Int) {
         for ((i, c) in chips.withIndex()) {
             val on = i == index
-            c.background = ctx.rounded(if (on) accent else Ui.CARD2, 20)
+            c.isSelected = on
+            c.background = ctx.rippleRounded(
+                if (on) accent else Ui.CARD2,
+                20,
+                rippleColor = if (on) Color.parseColor("#33000000") else Color.parseColor("#33FFFFFF")
+            )
             c.setTextColor(if (on) Ui.ON_ACCENT else Ui.TEXT)
             c.setTypeface(null, if (on) Typeface.BOLD else Typeface.NORMAL)
         }
@@ -245,6 +277,8 @@ fun Context.chipRow(labels: List<String>, accent: Int, onPick: (Int) -> Unit): C
             setPadding(dp(16), dp(9), dp(16), dp(9))
             minHeight = dp(40)
             gravity = Gravity.CENTER
+            isClickable = true
+            isFocusable = true
             setOnClickListener { holder.select(i); onPick(i) }
         }
         chips.add(c)

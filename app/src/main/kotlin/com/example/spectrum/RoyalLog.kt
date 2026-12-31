@@ -19,7 +19,7 @@ import java.util.Locale
 object RoyalLog {
     private const val TAG = "RoyalLog"
     private const val PREFS = "royal_diag"
-    private val SKIPPABLE = setOf("blur", "shape", "waves", "darken", "fixedsize")
+    private val SKIPPABLE = setOf("blur", "shape", "waves", "darken", "fixedsize", "compfx")
     private val lock = Any()
     private var dir: File? = null
     private var prefs: android.content.SharedPreferences? = null

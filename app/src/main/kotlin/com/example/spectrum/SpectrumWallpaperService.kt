@@ -8,18 +8,18 @@ import android.service.wallpaper.WallpaperService
 import android.view.SurfaceHolder
 
 /**
- * The live wallpaper of the app, with two modes: Spectrum (the original look, full resolution) and Aurora
+ * The live wallpaper of Prysm, with two modes: Spektrem (the original look, full resolution) and Aurora
  * (the MilkDrop preset port, whose offscreen passes render at a reduced resolution and upscale in the final pass).
  * The mode comes from [ModeStore]; when it changes the running engine swaps its render thread on the spot, so the
  * widget and the app can switch without the system wallpaper picker.
  *
- * The system picker lists two entries that run this same engine: "Spectrum" ([SpectrumWallpaperService], this class)
+ * The system picker lists two entries that run this same engine: "Spektrem" ([SpectrumWallpaperService], this class)
  * and "Aurora" ([AuroraWallpaperService]), each with its own name, thumbnail and description. A preview shows the look
  * of the entry that is previewed. Applying an entry that was not the applied one before starts in its look; after that
  * the stored mode rules, so the widget can still switch the running wallpaper.
  *
  * Safety: if Aurora stops with an exception, or the app died in it last time, the wallpaper goes back to
- * Spectrum by itself instead of leaving a black screen or a crash loop.
+ * Spektrem by itself instead of leaving a black screen or a crash loop.
  */
 private const val APPLIED_KEY = "applied_service"
 
@@ -48,7 +48,7 @@ open class SpectrumWallpaperService : WallpaperService() {
             RoyalLog.init(applicationContext)
             mode = if (isPreview) startKind else appliedMode()
             if (mode == Wallpapers.Kind.AURORA && RoyalLog.crashPending()) {
-                RoyalLog.log("Aurora crashed last time (stage \"${RoyalLog.lastCrashStage()}\"), back to Spectrum")
+                RoyalLog.log("Aurora crashed last time (stage \"${RoyalLog.lastCrashStage()}\"), back to Spektrem")
                 ModeStore.set(applicationContext, Wallpapers.Kind.SPECTRUM)
                 mode = Wallpapers.Kind.SPECTRUM
             }
@@ -61,6 +61,11 @@ open class SpectrumWallpaperService : WallpaperService() {
             super.onSurfaceCreated(holder)
             hasSurface = true
             startMode()
+        }
+
+        override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+            super.onSurfaceChanged(holder, format, width, height)
+            spectrum?.setSurfaceSize(width, height)
         }
 
         override fun onSurfaceDestroyed(holder: SurfaceHolder) {
@@ -142,7 +147,7 @@ open class SpectrumWallpaperService : WallpaperService() {
 
         private fun auroraFailed() {
             if (mode != Wallpapers.Kind.AURORA) return
-            RoyalLog.error("Aurora stopped, switching back to Spectrum")
+            RoyalLog.error("Aurora stopped, switching back to Spektrem")
             ModeStore.set(applicationContext, Wallpapers.Kind.SPECTRUM)   // the listener swaps the thread
             if (isPreview) { mode = Wallpapers.Kind.SPECTRUM; if (hasSurface) startMode() }   // a preview ignores the listener
         }

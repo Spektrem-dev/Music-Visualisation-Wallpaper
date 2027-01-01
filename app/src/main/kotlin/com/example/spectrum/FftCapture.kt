@@ -18,6 +18,7 @@ class FftCapture(
     private var viz: Visualizer? = null
     private var raw = ByteArray(desiredSize)
     private var lastValidMs = 0L
+    private var hasSeenSignal = false
     private var nextRetryMs = 0L
 
     /** Sampling rate of the captured mix in Hz (44100 until known). */
@@ -50,7 +51,8 @@ class FftCapture(
             val milliHz = v.getSamplingRate()
             samplingRateHz = if (milliHz > 0) milliHz / 1000 else 44100
             viz = v
-            lastValidMs = SystemClock.elapsedRealtime()
+            hasSeenSignal = false
+            lastValidMs = 0L
             status = "capturing (FFT size $size)"
             true
         } catch (t: Throwable) {
@@ -87,7 +89,10 @@ class FftCapture(
         for (b in raw) {
             if (b.toInt() != 0) { allZero = false; break }
         }
-        if (allZero) return if (now - lastValidMs <= Spectrum.SILENCE_TIMEOUT_MS) raw else null
+        if (allZero) {
+            return if (hasSeenSignal && now - lastValidMs <= Spectrum.SILENCE_TIMEOUT_MS) raw else null
+        }
+        hasSeenSignal = true
         lastValidMs = now
         return raw
     }
@@ -95,6 +100,7 @@ class FftCapture(
     fun release() {
         val v = viz ?: return
         viz = null
+        hasSeenSignal = false
         try { v.setEnabled(false) } catch (ignored: Exception) {}
         try { v.release() } catch (ignored: Exception) {}
     }

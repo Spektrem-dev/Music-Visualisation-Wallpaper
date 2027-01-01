@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "SpectrumWallpaper"
+rootProject.name = "Prysm"
 include(":app")

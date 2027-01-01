@@ -4,7 +4,7 @@ import android.content.Context
 
 /** Settings shared by the wallpaper service and the settings screen (same process, SharedPreferences). */
 object TuningStore {
-    private const val FILE = "spectrum_tuning"
+    const val FILE = "spectrum_tuning"
 
     data class Settings(val auto: Boolean, val tuning: AutoTuning)
 

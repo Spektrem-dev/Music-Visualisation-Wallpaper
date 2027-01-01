@@ -9,7 +9,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * Spectrum settings (gear icon in the wallpaper picker, or from the app): Auto / Classic mode, the balance
+ * Spektrem settings (gear icon in the wallpaper picker, or from the app): Auto / Classic mode, the balance
  * sliders and the look sliders. Changes apply to the running wallpaper within half a second. The audio test
  * lives in Help & diagnostics.
  */
@@ -25,7 +25,7 @@ class DiagnosticsActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         current = TuningStore.read(this)
-        screen("Spectrum settings", "Changes reach the wallpaper within half a second") {
+        screen("Spektrem settings", "Changes reach the wallpaper within half a second") {
             add(sectionTitle("Mode"), 4)
             val modeCard = card()
             modeCard.addView(segmented(listOf("Auto", "Classic"), if (current.auto) 0 else 1, accent) {
@@ -46,7 +46,7 @@ class DiagnosticsActivity : Activity() {
             add(resetButton, 14)
             updateVisibility()
 
-            switchButton = primaryButton("Switch to Spectrum now", accent) {
+            switchButton = primaryButton("Switch to Spektrem now", accent) {
                 startActivity(Intent(this@DiagnosticsActivity, SetupActivity::class.java).putExtra(SetupActivity.EXTRA_TARGET, "spectrum"))
             }
             add(switchButton, 20)
@@ -64,11 +64,11 @@ class DiagnosticsActivity : Activity() {
     private fun refreshSwitchButton() {
         val active = Wallpapers.isActive(this) && ModeStore.get(this) == Wallpapers.Kind.SPECTRUM
         if (active) {
-            switchButton.text = "Spectrum is active on home screen"
+            switchButton.text = "Spektrem is active on home screen"
             switchButton.isEnabled = false
             switchButton.alpha = 0.65f
         } else {
-            switchButton.text = if (Wallpapers.isActive(this)) "Switch to Spectrum now" else "Apply Spectrum"
+            switchButton.text = if (Wallpapers.isActive(this)) "Switch to Spektrem now" else "Apply Spektrem"
             switchButton.isEnabled = true
             switchButton.alpha = 1f
         }
@@ -76,7 +76,7 @@ class DiagnosticsActivity : Activity() {
 
     private fun modeText() =
         if (current.auto) "Auto: bass on the left, vocals in the middle, treble on the right, balanced by the sliders below. Bars always keep the same width."
-        else "Classic is the original Spectrum 2.0 wallpaper, exactly as it was. There is nothing to adjust."
+        else "Classic is the original Spektrem wallpaper, exactly as it was. There is nothing to adjust."
 
     private fun save() = TuningStore.write(this, current)
 

@@ -15,7 +15,7 @@ package com.example.spectrum
  *
  * Music, or [wake] (the wallpaper became visible again), starts again at ACTIVE. [poke] makes a sleeping or resting
  * wallpaper draw at 30 fps for [POKE_SEC] seconds without restarting the audio capture (for example when the home
- * screen page changes and the Spectrum ribbon has to turn).
+ * screen page changes and the Spektrem ribbon has to turn).
  */
 class RestGovernor {
     enum class Stage { ACTIVE, RESTING, SLEEPING }

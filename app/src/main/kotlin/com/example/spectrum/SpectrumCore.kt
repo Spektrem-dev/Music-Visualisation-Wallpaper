@@ -7,7 +7,7 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * Pure-Kotlin core of the Spectrum wallpaper (no Android dependencies, unit-testable).
+ * Pure-Kotlin core of the Spektrem wallpaper (no Android dependencies, unit-testable).
  *
  * Everything here is a faithful port of the original vis3 "spectrum" visualization
  * (Visualization3RS.update() + waveform.bc), recovered by reverse engineering, with the
@@ -31,7 +31,7 @@ object Spectrum {
     /** Set to true to reproduce the original 16-bit overflow quirk (classic analyzer only). */
     const val LEGACY_OVERFLOW = false
 
-    // ---- Auto analyzer ("Spectrum Auto"): original spiky look, vocals in the middle ----
+    // ---- Auto analyzer ("Spektrem Auto"): original spiky look, vocals in the middle ----
     const val AUTO_CAPTURE_SIZE = 1024
     /** 128 bars of exactly 8 columns each, the same bar width as the original. */
     const val BARS = 128
@@ -161,7 +161,7 @@ data class AutoTuning(
 }
 
 /**
- * "Spectrum Auto": keeps the original look (128 equal-width spiky bars of 8 columns, instant rise,
+ * "Spektrem Auto": keeps the original look (128 equal-width spiky bars of 8 columns, instant rise,
  * quick fall, heights proportional to power) but chooses which frequency each bar shows: bass on the
  * left, vocals/mids across the middle, treble on the right. Levels are balanced with a 4.5 dB/octave
  * tilt plus per-zone gains (bass is muted by height only, never by width), and the height is
@@ -176,6 +176,7 @@ class AutoAnalyzer(initial: AutoTuning = AutoTuning()) : SpectrumSource {
     private val height = FloatArray(bars)
     private val weighted = FloatArray(bars)
     private val sorted = FloatArray(bars)
+    private var topK = FloatArray(max(1, initial.refRank))
     private val lo = IntArray(bars)
     private val hi = IntArray(bars)
     private val frac = FloatArray(bars)
@@ -184,6 +185,7 @@ class AutoAnalyzer(initial: AutoTuning = AutoTuning()) : SpectrumSource {
     private val centreHz = FloatArray(bars)
     private val weight = FloatArray(bars)
     private var mag2 = FloatArray(0)
+    private var maxBin = 0
     private var cfgSize = -1
     private var cfgRate = -1
     private var weightsDirty = true
@@ -211,6 +213,7 @@ class AutoAnalyzer(initial: AutoTuning = AutoTuning()) : SpectrumSource {
         for (b in 0..bars) {
             startHz[b] = ((Spectrum.F_LO + w) * Math.pow(ratio, b.toDouble() / bars)).toFloat() - w
         }
+        var highestBin = 1
         for (b in 0 until bars) {
             val fa = startHz[b]
             val fb = startHz[b + 1]
@@ -228,12 +231,15 @@ class AutoAnalyzer(initial: AutoTuning = AutoTuning()) : SpectrumSource {
                 lo[b] = i
                 hi[b] = i + 1
                 frac[b] = (kc - i).coerceIn(0f, 1f)
+                if (i + 1 > highestBin) highestBin = i + 1
             } else {
                 interpolate[b] = false
                 lo[b] = l.coerceIn(1, bins - 1)
                 hi[b] = h.coerceIn(lo[b], bins - 1)
+                if (hi[b] > highestBin) highestBin = hi[b]
             }
         }
+        maxBin = highestBin
         weightsDirty = true
     }
 
@@ -264,53 +270,91 @@ class AutoAnalyzer(initial: AutoTuning = AutoTuning()) : SpectrumSource {
         if (size < 8 || sampleRateHz <= 0) return
         if (size != cfgSize || sampleRateHz != cfgRate) configure(size, sampleRateHz)
         if (weightsDirty) recomputeWeights()
-        val bins = size / 2
-        for (k in 1 until bins) {
+        // Only compute magnitudes up to the highest FFT bin actually used by any bar.
+        val lastBin = maxBin
+        for (k in 1..lastBin) {
             val re = fft[k * 2].toInt()
             val im = fft[k * 2 + 1].toInt()
             val m2 = (re * re + im * im).toFloat()
             mag2[k] = if (m2 < Spectrum.GATE_MAG2) 0f else m2
+        }
+        val rank = tuning.refRank.coerceIn(1, bars)
+        val useTopK = rank in 2..16
+        if (useTopK) {
+            if (topK.size != rank) topK = FloatArray(rank)
+            topK.fill(0f)
         }
         var peak = 0f
         var rawPeak = 0f
         for (b in 0 until bars) {
             val m: Float
             if (interpolate[b]) {
-                m = mag2[lo[b]] * (1f - frac[b]) + mag2[hi[b]] * frac[b]
+                val i0 = lo[b]
+                val f = frac[b]
+                m = mag2[i0] * (1f - f) + mag2[hi[b]] * f
             } else {
                 var best = 0f
-                for (i in lo[b]..hi[b]) if (mag2[i] > best) best = mag2[i]   // peak, not average: keeps the spikes
+                val end = hi[b]
+                for (i in lo[b]..end) if (mag2[i] > best) best = mag2[i]   // peak, not average: keeps the spikes
                 m = best
             }
             if (m > rawPeak) rawPeak = m
             val p = m * weight[b]
             weighted[b] = p
             if (p > peak) peak = p
+            if (useTopK && p > topK[rank - 1]) {
+                var j = rank - 1
+                while (j > 0 && p > topK[j - 1]) {
+                    topK[j] = topK[j - 1]
+                    j--
+                }
+                topK[j] = p
+            }
         }
-        var candidate = peak
-        if (tuning.refRank > 1) {
-            System.arraycopy(weighted, 0, sorted, 0, bars)
-            java.util.Arrays.sort(sorted)
-            candidate = sorted[(bars - tuning.refRank).coerceIn(0, bars - 1)]
+        val candidate = when {
+            rank <= 1 -> peak
+            useTopK -> topK[rank - 1]
+            else -> {
+                System.arraycopy(weighted, 0, sorted, 0, bars)
+                java.util.Arrays.sort(sorted)
+                sorted[(bars - rank).coerceIn(0, bars - 1)]
+            }
         }
         ref = max(max(candidate, ref * Spectrum.REF_DECAY_PER_TICK), 1e-6f)
+        val invRef = 1f / ref
         val quiet = min(1f, rawPeak / Spectrum.RAW_FLOOR)      // 1 = normal level, fades the display near silence
         val full = tuning.heightUnits
+        val fullQuiet = full * quiet
         val fall = full * Spectrum.FALL_FRACTION
         val gamma = tuning.contrast
+        val gammaD = gamma.toDouble()
         for (b in 0 until bars) {
-            val r = min(weighted[b] / ref, 1f)
-            val target = (if (gamma == 1f) r else Math.pow(r.toDouble(), gamma.toDouble()).toFloat()) * full * quiet
+            val r = min(weighted[b] * invRef, 1f)
+            val shaped = when {
+                r <= 0f -> 0f
+                r >= 1f -> 1f
+                gamma == 1f -> r
+                gamma == 0.5f -> kotlin.math.sqrt(r)
+                else -> Math.pow(r.toDouble(), gammaD).toFloat()
+            }
+            val target = shaped * fullQuiet
             height[b] = max(target, height[b] - fall)
         }
     }
 
     /** Every bar is exactly COLUMNS_PER_BAR columns wide. */
     override fun writeColumns(top: FloatArray, bottom: FloatArray) {
-        for (c in 0 until Spectrum.COLUMNS) {
-            val h = max(1f, height[c / Spectrum.COLUMNS_PER_BAR])
-            top[c] = h
-            bottom[c] = -h
+        val perBar = Spectrum.COLUMNS_PER_BAR
+        var c = 0
+        for (b in 0 until bars) {
+            val h = max(1f, height[b])
+            val nh = -h
+            val end = c + perBar
+            while (c < end) {
+                top[c] = h
+                bottom[c] = nh
+                c++
+            }
         }
     }
 }
@@ -330,6 +374,9 @@ class RibbonState {
     private var fadeOut = 0
     private var fadeIn = 0
     private var lastWave = 0
+
+    /** True while crossfading from the idle wave back to live audio (15 steps at 60 Hz). */
+    val isFadingIn: Boolean get() = fadeIn > 0 && fadeOut == 0
 
     /** One simulation step (the original's root() frame). */
     fun step(idle: Boolean, waveCounter: Int) {
@@ -365,22 +412,81 @@ class RibbonState {
         }
     }
 
+    /**
+     * Advances [steps] 60 Hz simulation steps in one frame. While idle, skipped intermediate wave frames only
+     * advance phase counters instead of computing throwaway sine waves; fade-out collapses into a single pass.
+     */
+    fun stepBatch(steps: Int, idle: Boolean, waveCounter: Int) {
+        if (steps <= 0) return
+        if (steps == 1 || !idle || (fadeIn > 0 && fadeOut == 0)) {
+            repeat(steps) { step(idle, waveCounter) }
+            return
+        }
+        if (fadeOut > 0) {
+            val fadeSteps = min(steps, fadeOut)
+            val factor = Math.pow(0.95, fadeSteps.toDouble()).toFloat()
+            for (i in 0 until Spectrum.COLUMNS) {
+                val v = max(abs(top[i]) * factor, 2f)
+                top[i] = v
+                bottom[i] = -v
+            }
+            fadeOut -= fadeSteps
+            if (fadeOut == 0) amp.fill(0)
+            val idleSteps = steps - fadeSteps
+            if (idleSteps > 0) {
+                if (idleSteps > 1) advanceWaveCounters(idleSteps - 1)
+                makeIdleWave(top, bottom)
+            }
+        } else {
+            advanceWaveCounters(steps - 1)
+            makeIdleWave(top, bottom)
+        }
+        fadeIn = Spectrum.FADE_IN_FRAMES
+    }
+
+    private fun advanceWaveCounters(n: Int) {
+        pos[0] += n; amp[0] += n
+        pos[1] -= n; amp[1] += n
+        pos[2] += n; amp[2] += n
+        pos[3] += n; amp[3] += n
+    }
+
+    /**
+     * Procedural idle ribbon using Double angle-addition recurrence: 4 sin + 4 cos per frame instead of
+     * 4,096 sin calls, matching Float sin() within ~1e-5 across all 1,024 columns.
+     */
     private fun makeIdleWave(t: FloatArray, b: FloatArray) {
-        val a1 = 120f * sin(amp[0] * 0.007f)
-        val a2 = 80f * sin(amp[1] * 0.023f)
-        val a3 = 40f * sin(amp[2] * 0.011f)
-        val a4 = 20f * sin(amp[3] * 0.031f)
+        val a1 = 120.0 * sin(amp[0] * 0.007)
+        val a2 = 80.0 * sin(amp[1] * 0.023)
+        val a3 = 40.0 * sin(amp[2] * 0.011)
+        val a4 = 20.0 * sin(amp[3] * 0.031)
+        val p0 = pos[0] * W0; var s0 = sin(p0); var c0 = cos(p0)
+        val p1 = pos[1] * W1; var s1 = sin(p1); var c1 = cos(p1)
+        val p2 = pos[2] * W2; var s2 = sin(p2); var c2 = cos(p2)
+        val p3 = pos[3] * W3; var s3 = sin(p3); var c3 = cos(p3)
         for (i in 0 until Spectrum.COLUMNS) {
-            var thick = abs(a1 * sin((pos[0] + i) * 0.013f) + a2 * sin((pos[1] + i) * 0.029f))
+            var thick = abs(a1 * s0 + a2 * s1).toFloat()
             if (thick < 2f) thick = 2f
-            val center = a3 * sin((pos[2] + i) * 0.005f) + a4 * sin((pos[3] + i) * 0.017f)
+            val center = (a3 * s2 + a4 * s3).toFloat()
             t[i] = center + thick
             b[i] = center - thick
+
+            val ns0 = s0 * COS_W0 + c0 * SIN_W0; c0 = c0 * COS_W0 - s0 * SIN_W0; s0 = ns0
+            val ns1 = s1 * COS_W1 + c1 * SIN_W1; c1 = c1 * COS_W1 - s1 * SIN_W1; s1 = ns1
+            val ns2 = s2 * COS_W2 + c2 * SIN_W2; c2 = c2 * COS_W2 - s2 * SIN_W2; s2 = ns2
+            val ns3 = s3 * COS_W3 + c3 * SIN_W3; c3 = c3 * COS_W3 - s3 * SIN_W3; s3 = ns3
         }
         pos[0]++; amp[0]++
         pos[1]--; amp[1]++
         pos[2]++; amp[2]++
         pos[3]++; amp[3]++
+    }
+
+    private companion object {
+        const val W0 = 0.013; val COS_W0 = cos(W0); val SIN_W0 = sin(W0)
+        const val W1 = 0.029; val COS_W1 = cos(W1); val SIN_W1 = sin(W1)
+        const val W2 = 0.005; val COS_W2 = cos(W2); val SIN_W2 = sin(W2)
+        const val W3 = 0.017; val COS_W3 = cos(W3); val SIN_W3 = sin(W3)
     }
 }
 

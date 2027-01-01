@@ -7,28 +7,28 @@ import android.content.Context
 import android.content.Intent
 
 /**
- * The app is ONE live wallpaper engine with two modes (Spectrum and Aurora), listed as two entries in the system
- * picker so each shows its own name and thumbnail. Switching mode never needs the system wallpaper picker: the
+ * The app (Prysm) is ONE live wallpaper engine with two modes (Spektrem and Aurora), listed as two entries in the
+ * system picker so each shows its own name and thumbnail. Switching mode never needs the system wallpaper picker: the
  * running wallpaper just starts drawing the other mode. The picker is only needed once, to apply it to the home screen.
  */
 object Wallpapers {
     enum class Kind(val key: String, val label: String) {
-        SPECTRUM("spectrum", "Spectrum"),
+        SPECTRUM("spectrum", "Spektrem"),
         AURORA("aurora", "Aurora");
 
         fun other() = if (this == SPECTRUM) AURORA else SPECTRUM
 
         companion object {
-            /** "afterglow" and "royal" are the old names of Aurora (kept so saved settings and old shortcuts still work). */
+            /** "spectrum" / "afterglow" / "royal" are kept so saved settings and old shortcuts still work. */
             fun fromKey(key: String?): Kind? = when (key) {
-                "spectrum" -> SPECTRUM
+                "spektrem", "spectrum" -> SPECTRUM
                 "aurora", "afterglow", "royal" -> AURORA
                 else -> null
             }
         }
     }
 
-    /** The picker entry for a look: "Spectrum" or "Aurora" (both run the same engine). */
+    /** The picker entry for a look: "Spektrem" or "Aurora" (both run the same engine). */
     fun component(context: Context, kind: Kind): ComponentName = ComponentName(
         context, if (kind == Kind.AURORA) AuroraWallpaperService::class.java else SpectrumWallpaperService::class.java
     )

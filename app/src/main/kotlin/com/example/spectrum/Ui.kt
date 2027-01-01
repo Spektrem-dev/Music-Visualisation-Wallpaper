@@ -35,7 +35,7 @@ object Ui {
     val LINE = Color.parseColor("#3A3A48")
     val WARN = Color.parseColor("#FFC857")
     val ON_ACCENT = Color.parseColor("#101015")
-    /** Accent colours: Spectrum is cool, Royal Mashup is warm, neutral screens use teal. */
+    /** Accent colours: Spektrem is cool, Aurora is warm, neutral screens use teal. */
     val ACCENT = Color.parseColor("#7FD6C2")
     val SPECTRUM = Color.parseColor("#6EC6FF")
     val ROYAL = Color.parseColor("#FFB04D")

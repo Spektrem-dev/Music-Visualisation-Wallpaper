@@ -4,7 +4,7 @@ Native Kotlin and OpenGL ES 2.0 Android live wallpaper app (`com.example.spectru
 
 Prysm bundles **two live wallpaper looks** inside a single switchable engine:
 
-1. **Spectrum** — a native OpenGL ES 2.0 port of the classic RenderScript *Spectrum 2.0* (`vis3`) wallpaper: a mirrored, filled 1024-column FFT ribbon with a white core, blue tips (`ice.png`), beat zoom pulse, and launcher-scroll rotation.
+1. **Spektrem** *(formerly "Spectrum", internally `Spectrum*`)* — a native OpenGL ES 2.0 port of the classic RenderScript *Spectrum 2.0* (`vis3`) wallpaper: a mirrored, filled 1024-column FFT ribbon with a white core, blue tips (`ice.png`), beat zoom pulse, and launcher-scroll rotation.
 2. **Aurora** *(internally `Royal*`, formerly "Afterglow" / "Royal Mashup 197")* — a native OpenGL ES 2.0 port of the MilkDrop/Butterchurn preset `$$$ Royal - Mashup (197)`: flowing, glowing colour trails with kaleidoscopic mirroring, beat zoom bursts, automatic tempo scaling, and dim idle drift.
 
 ---
@@ -15,7 +15,7 @@ Prysm bundles **two live wallpaper looks** inside a single switchable engine:
 - [Build & Test](#build--test)
 - [Architecture & How Switching Works](#architecture--how-switching-works)
 - [Visualizers & Audio Pipeline](#visualizers--audio-pipeline)
-  - [Spectrum](#spectrum)
+  - [Spektrem](#spektrem)
   - [Aurora](#aurora)
   - [Instrument Analysis (v2.7 Phase A)](#instrument-analysis-v27-phase-a)
 - [Battery & Power Saving](#battery--power-saving)
@@ -48,7 +48,7 @@ Prysm bundles **two live wallpaper looks** inside a single switchable engine:
 
 1. Open this folder in **Android Studio** (syncs using `gradle/wrapper`, Gradle 8.9).
 2. Run the `app` configuration on a **physical Android device** (emulators generally do not expose a usable global audio mix via `Visualizer(0)`).
-3. Launch **Prysm**, grant audio permission when prompted, and apply either **Spectrum** or **Aurora** in the system live wallpaper preview.
+3. Launch **Prysm**, grant audio permission when prompted, and apply either **Spektrem** or **Aurora** in the system live wallpaper preview.
 
 Run all pure-Kotlin unit tests with:
 
@@ -57,7 +57,7 @@ Run all pure-Kotlin unit tests with:
 ```
 
 Test suites in `app/src/test/kotlin/com/example/spectrum/`:
-- `SpectrumCoreTest` — Spectrum Classic (bit-identical legacy overflow mode and saturated mode) and Spectrum Auto math, idle ribbon, fades, and transforms
+- `SpectrumCoreTest` — Spektrem Classic (bit-identical legacy overflow mode and saturated mode) and Spektrem Auto math, idle ribbon, fades, and transforms
 - `TempoTrackerTest` — 60–180 BPM tracking across frame rates (30–120 fps), rejection of silence/noise/steady tones, tempo transitions
 - `ReactionRecorderTest` — 50 Hz resampling grid, silence omission, 5-minute rolling cap, single-feeder lock
 - `RestGovernorTest` — `ACTIVE` / `RESTING` / `SLEEPING` state transitions, `wake()`, and `poke()`
@@ -74,7 +74,7 @@ Test suites in `app/src/test/kotlin/com/example/spectrum/`:
 
 Android only allows system apps holding `SET_WALLPAPER_COMPONENT` to change the active `WallpaperService` programmatically without opening the system picker. To allow instant, picker-free switching:
 
-- Prysm registers two picker entries — `SpectrumWallpaperService` ("Spectrum") and `AuroraWallpaperService` ("Aurora") — which share the same `SwitchableEngine` implementation (`SpectrumWallpaperService.kt`).
+- Prysm registers two picker entries — `SpectrumWallpaperService` ("Spektrem") and `AuroraWallpaperService` ("Aurora") — which share the same `SwitchableEngine` implementation (`SpectrumWallpaperService.kt`).
 - Both entries display their own name, description, and preview thumbnail (`spectrum_thumb.png` / `royal_thumb.png`) in the system wallpaper picker.
 - Once either entry is applied to the home screen, the active look is stored in `ModeStore` (`SharedPreferences` file `wallpaper_mode`). Changing `ModeStore` triggers an immediate render-thread swap (`RenderThread` <-> `RoyalRenderThread`) inside the running engine without reopening the picker.
 - Applying the *other* picker entry explicitly resets the active mode to that entry's look; after that, `ModeStore` controls the running mode so the home-screen widget and app buttons continue switching instantly.
@@ -83,7 +83,7 @@ Android only allows system apps holding `SET_WALLPAPER_COMPONENT` to change the 
 
 ## Visualizers & Audio Pipeline
 
-### Spectrum
+### Spektrem
 
 - **Capture & Tick:** `FftCapture` attaches `android.media.audiofx.Visualizer(0)` to the global output mix (1024-sample capture in Auto mode for finer bass resolution, 512-sample capture in Classic mode), polled every `20 ms` (`50 Hz`). Simulation steps (fades, rotation easing) run at a fixed `60 Hz` so timings are independent of 60/90/120 Hz displays.
 - **Renderer:** `SpectrumRenderer` draws a single 1024-column triangle strip (`2048` vertices) textured with the 64x1 `ice.png` gradient.
@@ -122,16 +122,16 @@ Added in v2.7 as **analysis-only** groundwork (does not yet alter what Aurora re
 
 ## Battery & Power Saving
 
-`RestGovernor` controls drawing and audio capture when nothing is playing (both Spectrum and Aurora):
+`RestGovernor` controls drawing and audio capture when nothing is playing (both Spektrem and Aurora):
 
 | Quiet Duration | Stage | Frame Rate | Audio Capture | Behaviour |
 |---|---|---|---|---|
-| `< 30 s` | `ACTIVE` | Aurora: `30 fps` (idle)<br>Spectrum: `30 fps` (idle) / screen refresh (active) | Running | Immediate reaction to audio |
+| `< 30 s` | `ACTIVE` | Aurora: `30 fps` (idle)<br>Spektrem: `30 fps` (idle) / screen refresh (active) | Running | Immediate reaction to audio |
 | `30 s – 5 min` | `RESTING` | `15 fps` | Released | Polls `AudioManager.isMusicActive()` every `0.5 s` |
 | `> 5 min` | `SLEEPING` | `0 fps` (no drawing; last frame stays) | Released | Polls `AudioManager.isMusicActive()` every `0.5 s` |
 
 - **Wake triggers:** Music playback starting or the wallpaper becoming visible again immediately resets the governor to `ACTIVE`.
-- **Launcher scroll poke:** Scrolling home-screen pages while `RESTING` or `SLEEPING` pokes Spectrum for `3 s` at `30 fps` so the ribbon rotates smoothly without restarting audio capture.
+- **Launcher scroll poke:** Scrolling home-screen pages while `RESTING` or `SLEEPING` pokes Spektrem for `3 s` at `30 fps` so the ribbon rotates smoothly without restarting audio capture.
 
 ---
 
@@ -139,13 +139,13 @@ Added in v2.7 as **analysis-only** groundwork (does not yet alter what Aurora re
 
 All UI screens are built with pure Android framework views using the shared dark-theme helper kit in `Ui.kt`.
 
-- **Home (`ChooserActivity`):** Cards for Spectrum and Aurora (thumbnail, description, `ACTIVE` badge, Apply/Switch, Settings), audio permission banner when missing, quick-switch widget pin card, Sound Check card, and link to Help & diagnostics.
-- **Spectrum Settings (`DiagnosticsActivity`):** Auto/Classic mode switch, balance/look sliders (visible in Auto mode), reset, and link to Help.
+- **Home (`ChooserActivity`):** Cards for Spektrem and Aurora (thumbnail, description, `ACTIVE` badge, Apply/Switch, Settings), audio permission banner when missing, quick-switch widget pin card, Sound Check card, and link to Help & diagnostics.
+- **Spektrem Settings (`DiagnosticsActivity`):** Auto/Classic mode switch, balance/look sliders (visible in Auto mode), reset, and link to Help.
 - **Aurora Settings (`RoyalSettingsActivity`):** Preset chips + 4 tabbed categories (`Music`, `Look`, `Idle`, `Quality`), live apply within ~0.5 s.
 - **Picker Gear Target (`ModeSettingsActivity`):** Transparent dispatcher launched by the system wallpaper picker's settings icon; opens `DiagnosticsActivity` or `RoyalSettingsActivity` matching the current `ModeStore` mode.
 - **Mode Switch Dispatcher (`SetupActivity`):** Transparent activity used by the widget, chooser cards, and app shortcuts (`target = "spectrum" | "aurora" | "toggle"`). Switches immediately if active, or requests `RECORD_AUDIO` and opens the system wallpaper preview once if not yet applied.
 - **1x1 Home-Screen Widget (`SwitchWidgetProvider`):** Displays `"Switch to <next look>"` and `"now: <current>"` (or `"Set wallpaper"` before first apply); one tap toggles immediately.
-- **Launcher Icon Shortcuts (`res/xml/shortcuts.xml`):** `Aurora`, `Spectrum`, `Aurora settings`, `Settings` (Spectrum settings).
+- **Launcher Icon Shortcuts (`res/xml/shortcuts.xml`):** `Aurora`, `Spektrem`, `Aurora settings`, `Settings` (Spektrem settings).
 
 ---
 
@@ -172,7 +172,7 @@ All UI screens are built with pure Android framework views using the shared dark
 
 - **Audio status & capture test:** Shows `RECORD_AUDIO` permission status, runs a live `Visualizer` capture check, and links to Android App Settings.
 - **Breadcrumb stage tracking (`royal_stage.txt`):** Tracks start-up and the first 6 frames (`TRACE_FRAMES`). If a native/GPU crash or kill occurs during a skippable stage (`blur`, `shape`, `waves`, `darken`, `fixedsize`), that effect is automatically disabled on next launch (`fixedsize` falls back to in-app scaling) until **Re-enable all effects** is tapped.
-- **Automatic fallback to Spectrum:** If Aurora crashes with an exception or leaves a pending crash stage, `SwitchableEngine` automatically reverts `ModeStore` to Spectrum so the user is never left in a crash loop or black wallpaper.
+- **Automatic fallback to Spektrem:** If Aurora crashes with an exception or leaves a pending crash stage, `SwitchableEngine` automatically reverts `ModeStore` to Spektrem so the user is never left in a crash loop or black wallpaper.
 - **Rolling log (`royal_log.txt`):** Uncaught exception handler + diagnostic breadcrumbs (~30 KB retained), viewable and copyable from **Help & diagnostics**.
 
 ---
@@ -187,11 +187,11 @@ app/src/
 │   │   ├── SpectrumWallpaperService.kt  # SwitchableEngine + SpectrumWallpaperService + AuroraWallpaperService
 │   │   ├── Wallpapers.kt                # Wallpapers.Kind & ModeStore (SPECTRUM / AURORA)
 │   │   │
-│   │   ├── SpectrumCore.kt              # Pure-Kotlin Spectrum Classic/Auto math, idle ribbon, fades, transforms
+│   │   ├── SpectrumCore.kt              # Pure-Kotlin Spektrem Classic/Auto math, idle ribbon, fades, transforms
 │   │   ├── SpectrumRenderer.kt          # GLES 2.0 1024-column triangle strip + ice.png gradient
-│   │   ├── RenderThread.kt              # Spectrum EGL / 50 Hz audio / 60 Hz sim thread + RestGovernor
+│   │   ├── RenderThread.kt              # Spektrem EGL / 50 Hz audio / 60 Hz sim thread + RestGovernor
 │   │   ├── FftCapture.kt                # Visualizer(0) FFT wrapper with retry & safe fallback
-│   │   ├── TuningStore.kt               # Spectrum Auto/Classic & slider SharedPreferences
+│   │   ├── TuningStore.kt               # Spektrem Auto/Classic & slider SharedPreferences
 │   │   │
 │   │   ├── RoyalPreset.kt               # MilkDrop "$$$ Royal - Mashup (197)" equations, waves, shape
 │   │   ├── RoyalRenderer.kt             # GLES 2.0 warp -> 3x blur -> shape/waves/darken -> comp pipeline
@@ -205,7 +205,7 @@ app/src/
 │   │   ├── RestGovernor.kt              # Pure-Kotlin 3-stage quiet power-saving governor
 │   │   │
 │   │   ├── ChooserActivity.kt           # Launcher home screen (cards, widget pin, sound check, help)
-│   │   ├── DiagnosticsActivity.kt       # Spectrum settings screen (Auto/Classic, sliders)
+│   │   ├── DiagnosticsActivity.kt       # Spektrem settings screen (Auto/Classic, sliders)
 │   │   ├── RoyalSettingsActivity.kt     # Aurora settings screen (presets + Music/Look/Idle/Quality tabs)
 │   │   ├── SoundCheckActivity.kt        # Live energy/instrument/reaction/tempo meters, sync & recorder UI
 │   │   ├── HelpActivity.kt              # Audio test, crash fallbacks, and copyable RoyalLog viewer

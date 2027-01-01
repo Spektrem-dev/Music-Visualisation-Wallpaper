@@ -46,7 +46,7 @@
                 android:resource="@xml/aurora_wallpaper" />
         </service>
 
-        <!-- Launcher entry: the two looks (Spectrum, Aurora), settings, help -->
+        <!-- Launcher entry: the two looks (Spektrem, Aurora), settings, help -->
         <activity
             android:name=".ChooserActivity"
             android:exported="true"

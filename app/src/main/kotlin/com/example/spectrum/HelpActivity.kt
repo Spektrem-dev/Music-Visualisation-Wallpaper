@@ -55,7 +55,7 @@ class HelpActivity : Activity() {
 
             add(sectionTitle("If Aurora crashes"), 0)
             val crash = card()
-            crash.addView(label("If the app dies while Aurora is on, the wallpaper goes back to Spectrum by itself.\n1  Come back here and tap Copy log\n2  Paste the log in the chat\n3  Switch to Aurora again to retry", 14f))
+            crash.addView(label("If the app dies while Aurora is on, the wallpaper goes back to Spektrem by itself.\n1  Come back here and tap Copy log\n2  Paste the log in the chat\n3  Switch to Aurora again to retry", 14f))
             effects = label("", 13f, Ui.MUTED)
             crash.add(effects, 10)
             crash.add(secondaryButton("Re-enable all effects") { RoyalLog.reenableEffects(); refresh() }, 10)

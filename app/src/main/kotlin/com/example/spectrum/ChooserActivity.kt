@@ -34,7 +34,7 @@ class ChooserActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         RoyalLog.init(this)
-        screen("Prysm", "Two live wallpapers: Spectrum and Aurora", back = false) {
+        screen("Prysm", "Two live wallpapers: Spektrem and Aurora", back = false) {
             statusText = label("", 13f, Ui.MUTED, bold = true)
             add(statusText, 6)
             audioSlot = LinearLayout(this@ChooserActivity).apply { orientation = LinearLayout.VERTICAL }
@@ -201,7 +201,7 @@ class ChooserActivity : Activity() {
             steps.add(label("1  Tap Apply on the look you want", 14f), 8)
             steps.add(label("2  Tap \"Set wallpaper\" in the preview", 14f), 4)
             steps.add(label("3  Choose \"Home screen\" so your lock screen keeps its own wallpaper", 14f), 4)
-            steps.add(label("After that, switching between Spectrum and Aurora is instant and never opens the picker again.", 12f, Ui.MUTED), 8)
+            steps.add(label("After that, switching between Spektrem and Aurora is instant and never opens the picker again.", 12f, Ui.MUTED), 8)
             stepsSlot.addView(steps)
         }
     }

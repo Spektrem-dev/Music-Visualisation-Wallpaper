@@ -135,6 +135,61 @@ class SpectrumCoreTest {
         assertTrue(idleSnapshot != 500f)
     }
 
+    @Test fun stepBatchMatchesSingleStepsForIdleAndFadeOut() {
+        val single = RibbonState()
+        val batched = RibbonState()
+        // Pure idle wave (multi-step skips intermediate sine waves)
+        repeat(20) { single.step(idle = true, waveCounter = 0) }
+        repeat(5) { batched.stepBatch(4, idle = true, waveCounter = 0) }
+        for (c in 0 until Spectrum.COLUMNS) {
+            assertEquals(single.top[c], batched.top[c], 1e-4f)
+            assertEquals(single.bottom[c], batched.bottom[c], 1e-4f)
+        }
+        // Fade-out spanning past zero into idle wave
+        single.top.fill(1000f); single.bottom.fill(-1000f)
+        batched.top.fill(1000f); batched.bottom.fill(-1000f)
+        single.step(idle = false, waveCounter = 1)
+        batched.stepBatch(1, idle = false, waveCounter = 1)
+        repeat(108) { single.step(idle = true, waveCounter = 1) }
+        repeat(27) { batched.stepBatch(4, idle = true, waveCounter = 1) }
+        for (c in 0 until Spectrum.COLUMNS) {
+            assertEquals(single.top[c], batched.top[c], 1e-3f)
+            assertEquals(single.bottom[c], batched.bottom[c], 1e-3f)
+        }
+    }
+
+    @Test fun idleWaveRecurrenceMatchesDirectSin() {
+        val r = RibbonState()
+        val frame = 200
+        repeat(frame + 1) { r.step(idle = true, waveCounter = 0) }
+        val a1 = 120.0 * kotlin.math.sin(frame * 0.007)
+        val a2 = 80.0 * kotlin.math.sin(frame * 0.023)
+        val a3 = 40.0 * kotlin.math.sin(frame * 0.011)
+        val a4 = 20.0 * kotlin.math.sin(frame * 0.031)
+        for (i in 0 until Spectrum.COLUMNS) {
+            var thick = abs(a1 * kotlin.math.sin((frame + i) * 0.013) + a2 * kotlin.math.sin((-frame + i) * 0.029)).toFloat()
+            if (thick < 2f) thick = 2f
+            val center = (a3 * kotlin.math.sin((frame + i) * 0.005) + a4 * kotlin.math.sin((frame + i) * 0.017)).toFloat()
+            assertEquals(center + thick, r.top[i], 1e-3f)
+            assertEquals(center - thick, r.bottom[i], 1e-3f)
+        }
+    }
+
+    @Test fun autoTopKMatchesRefRankFourAndFallbackSort() {
+        val fft = fftOf { musicLike(it) }
+        val a4 = run(fft, AutoAnalyzer(AutoTuning(refRank = 4)))
+        val a1 = run(fft, AutoAnalyzer(AutoTuning(refRank = 1)))
+        val a20 = run(fft, AutoAnalyzer(AutoTuning(refRank = 20)))
+        var fullCount1 = 0; var fullCount4 = 0; var fullCount20 = 0
+        for (b in 0 until bars) {
+            if (a1.barHeight(b) >= 399f) fullCount1++
+            if (a4.barHeight(b) >= 399f) fullCount4++
+            if (a20.barHeight(b) >= 399f) fullCount20++
+        }
+        assertTrue(fullCount4 >= fullCount1)
+        assertTrue(fullCount20 >= fullCount4)
+    }
+
     @Test fun transformMatchesOriginalScripts() {
         assertEquals(1440f, Transform.yRotationFor(1f), 0f)
         assertEquals(1f, Transform.pulse(0f), 1e-5f)

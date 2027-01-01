@@ -16,7 +16,7 @@ import kotlin.concurrent.withLock
 import kotlin.math.exp
 
 /**
- * Render thread of the Royal Mashup 197 wallpaper. Same pattern as [RenderThread]: one thread owns
+ * Render thread of the Aurora wallpaper. Same pattern as [RenderThread]: one thread owns
  * EGL, GL resources and audio capture, and sleeps (no GL, no audio) while the wallpaper is hidden.
  *
  *  - 60 fps by default (30 from the settings, in Android's Battery saver, and while nothing plays).

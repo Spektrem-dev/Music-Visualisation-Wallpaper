@@ -44,7 +44,7 @@ object RoyalLog {
                         append("effect \"$name\" switched off from now on (use Re-enable effects to undo)")
                     }
                 } else {
-                    prefs!!.edit().putBoolean("crash_pending", true).apply()   // the wallpaper goes back to Spectrum
+                    prefs!!.edit().putBoolean("crash_pending", true).apply()   // the wallpaper goes back to Spektrem
                 }
                 try { File(dir, "royal_stage.txt").writeText("OK") } catch (ignored: Exception) {}   // marker handled
             }

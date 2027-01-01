@@ -3,53 +3,62 @@ package com.example.spectrum
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
-import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * Spektrem settings (gear icon in the wallpaper picker, or from the app): Auto / Classic mode, the balance
- * sliders and the look sliders. Changes apply to the running wallpaper within half a second. The audio test
- * lives in Help & diagnostics.
+ * Spektrem settings (gear icon in the wallpaper picker, or from the app): minimalist visual style,
+ * color theme, bar density, glow, smoothing, peak caps, scroll tilt, frequency balance, and optional
+ * 16-bit playback capture. Changes apply live to the running wallpaper.
  */
 class DiagnosticsActivity : Activity() {
     private var current = TuningStore.DEFAULTS
-    private val defaults = TuningStore.DEFAULTS.tuning
-    private lateinit var modeHint: TextView
-    private lateinit var sliders: LinearLayout
-    private lateinit var resetButton: View
+    private val defaults = TuningStore.DEFAULTS
+    private lateinit var controlsSlot: LinearLayout
+    private lateinit var audioStatusText: TextView
+    private lateinit var audioCaptureButton: Button
     private lateinit var switchButton: Button
     private val accent = Ui.SPECTRUM
+    private val barCounts = listOf(32, 48, 64)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         current = TuningStore.read(this)
-        screen("Spektrem settings", "Changes reach the wallpaper within half a second") {
-            add(sectionTitle("Mode"), 4)
-            val modeCard = card()
-            modeCard.addView(segmented(listOf("Auto", "Classic"), if (current.auto) 0 else 1, accent) {
-                current = current.copy(auto = it == 0); save(); modeHint.text = modeText(); updateVisibility()
-            })
-            modeHint = label(modeText(), 12f, Ui.MUTED)
-            modeCard.add(modeHint, 8)
-            add(modeCard, 0)
+        screen("Spektrem settings", "Changes apply live to the wallpaper") {
+            controlsSlot = LinearLayout(this@DiagnosticsActivity).apply { orientation = LinearLayout.VERTICAL }
+            add(controlsSlot, 0)
+            renderControls()
 
-            sliders = LinearLayout(this@DiagnosticsActivity).apply { orientation = LinearLayout.VERTICAL }
-            add(sliders, 0)
-            renderSliders()
-
-            resetButton = secondaryButton("Reset balance and look") {
-                current = TuningStore.DEFAULTS.copy(auto = current.auto)
-                save(); renderSliders()
+            add(sectionTitle("Audio capture"), 0)
+            val audioCard = card()
+            audioCard.addView(label(
+                "Uses 8-bit Visualizer by default. Enable 16-bit playback capture for cleaner dynamics and zero quantization noise.",
+                12.5f, Ui.MUTED
+            ))
+            audioStatusText = label("", 12.5f, Ui.MUTED)
+            audioCard.add(audioStatusText, 6)
+            audioCaptureButton = secondaryButton("") {
+                if (PlaybackCaptureHub.active) {
+                    PlaybackCaptureService.stop(this@DiagnosticsActivity)
+                    refreshAudioCard()
+                } else {
+                    startActivity(Intent(this@DiagnosticsActivity, PlaybackCaptureActivity::class.java))
+                }
             }
-            add(resetButton, 14)
-            updateVisibility()
+            audioCard.add(audioCaptureButton, 10)
+            add(audioCard, 0)
+
+            add(secondaryButton("Reset Spektrem to defaults") {
+                current = TuningStore.DEFAULTS
+                save()
+                renderControls()
+            }, 14)
 
             switchButton = primaryButton("Switch to Spektrem now", accent) {
                 startActivity(Intent(this@DiagnosticsActivity, SetupActivity::class.java).putExtra(SetupActivity.EXTRA_TARGET, "spectrum"))
             }
-            add(switchButton, 20)
+            add(switchButton, 16)
             add(secondaryButton("Audio test and help") {
                 startActivity(Intent(this@DiagnosticsActivity, HelpActivity::class.java))
             }, 10)
@@ -59,6 +68,16 @@ class DiagnosticsActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (::switchButton.isInitialized) refreshSwitchButton()
+        if (::audioStatusText.isInitialized) refreshAudioCard()
+    }
+
+    private fun save() = TuningStore.write(this, current)
+
+    private fun refreshAudioCard() {
+        val active = PlaybackCaptureHub.active
+        audioStatusText.text = "Status: ${PlaybackCaptureHub.status}"
+        audioStatusText.setTextColor(if (active) accent else Ui.MUTED)
+        audioCaptureButton.text = if (active) "Stop 16-bit playback capture" else "Enable 16-bit playback capture"
     }
 
     private fun refreshSwitchButton() {
@@ -74,58 +93,108 @@ class DiagnosticsActivity : Activity() {
         }
     }
 
-    private fun modeText() =
-        if (current.auto) "Auto: bass on the left, vocals in the middle, treble on the right, balanced by the sliders below. Bars always keep the same width."
-        else "Classic is the original Spektrem wallpaper, exactly as it was. There is nothing to adjust."
+    private fun renderControls() {
+        controlsSlot.removeAllViews()
+        val c = current
 
-    private fun save() = TuningStore.write(this, current)
+        // ---- Style ----
+        controlsSlot.addView(sectionTitle("Style"))
+        val styleCard = card()
+        val styles = SpectrumStyle.entries
+        val styleHint = label(c.style.summary, 12f, Ui.MUTED)
+        styleCard.addView(segmented(styles.map { it.label }, styles.indexOf(c.style), accent) { idx ->
+            current = current.copy(style = styles[idx])
+            save()
+            styleHint.text = current.style.summary
+        })
+        styleCard.add(styleHint, 8)
 
-    /** Classic is the original wallpaper and has nothing to tune; the sliders belong to Auto only. */
-    private fun updateVisibility() {
-        val v = if (current.auto) View.VISIBLE else View.GONE
-        sliders.visibility = v
-        resetButton.visibility = v
-    }
+        styleCard.add(label("Idle animation", 15f), 12)
+        val idleStyles = IdleStyle.entries
+        val idleHint = label(c.idleStyle.summary, 12f, Ui.MUTED)
+        styleCard.add(segmented(idleStyles.map { it.label }, idleStyles.indexOf(c.idleStyle), accent) { idx ->
+            current = current.copy(idleStyle = idleStyles[idx])
+            save()
+            idleHint.text = current.idleStyle.summary
+        }, 6)
+        styleCard.add(idleHint, 6)
+        controlsSlot.addView(styleCard)
 
-    private fun renderSliders() {
-        sliders.removeAllViews()
-        val t = current.tuning
-        sliders.addView(sectionTitle("Balance (Auto mode)"))
+        // ---- Color Theme ----
+        controlsSlot.addView(sectionTitle("Color theme"))
+        val themeCard = card()
+        val themes = SpectrumTheme.entries
+        val chips = chipRow(themes.map { it.label }, accent) { idx ->
+            current = current.copy(theme = themes[idx])
+            save()
+        }
+        chips.select(themes.indexOf(c.theme))
+        themeCard.addView(chips.view)
+        themeCard.add(label("Pure OLED black background with a luminous gradient from core to edge.", 12f, Ui.MUTED), 8)
+        controlsSlot.addView(themeCard)
+
+        // ---- Geometry & Motion ----
+        controlsSlot.addView(sectionTitle("Geometry & motion"))
+        val lookCard = card()
+        lookCard.addView(label("Bar density", 15f))
+        val barIdx = barCounts.indexOf(c.barCount).coerceAtLeast(0)
+        lookCard.add(segmented(barCounts.map { "$it bars" }, barIdx, accent) { idx ->
+            current = current.copy(barCount = barCounts[idx])
+            save()
+        }, 6)
+
+        lookCard.addView(sliderRow(
+            "Height", "Maximum vertical span on screen.",
+            30, 100, c.heightPct, "%", accent, step = 5, defaultValue = defaults.heightPct
+        ) {
+            current = current.copy(heightPct = it); save()
+        })
+        lookCard.addView(sliderRow(
+            "Smoothness", "0% = snappy transients, 100% = calm gliding decay.",
+            0, 100, c.smoothnessPct, "%", accent, step = 5, defaultValue = defaults.smoothnessPct
+        ) {
+            current = current.copy(smoothnessPct = it); save()
+        })
+        lookCard.addView(sliderRow(
+            "Glow", "0% = crisp flat minimalist, higher = soft luminous halo.",
+            0, 100, c.glowPct, "%", accent, step = 5, defaultValue = defaults.glowPct
+        ) {
+            current = current.copy(glowPct = it); save()
+        })
+
+        lookCard.add(label("Peak caps (Bars style)", 15f), 8)
+        lookCard.add(segmented(listOf("On", "Off"), if (c.showPeaks) 0 else 1, accent) { idx ->
+            current = current.copy(showPeaks = idx == 0); save()
+        }, 6)
+
+        lookCard.add(label("Page-swipe spin", 15f), 12)
+        lookCard.add(segmented(listOf("On", "Off"), if (c.scrollTilt) 0 else 1, accent) { idx ->
+            current = current.copy(scrollTilt = idx == 0); save()
+        }, 6)
+        lookCard.add(label("Spins 360° with a 2× zoom sweep on each page swipe while keeping all bars in place.", 12f, Ui.MUTED), 4)
+        controlsSlot.addView(lookCard)
+
+        // ---- Frequency Balance ----
+        controlsSlot.addView(sectionTitle("Frequency balance"))
         val balanceCard = card()
         balanceCard.addView(sliderRow(
-            "Bass height", "100% = neutral, 25% = a quarter as tall.",
-            0, 200, t.bassPct.toInt(), "%", accent, step = 5, defaultValue = defaults.bassPct.toInt()
+            "Bass", "Low end on the left (45–220 Hz).",
+            0, 200, c.bassPct, "%", accent, step = 5, defaultValue = defaults.bassPct
         ) {
-            current = current.copy(tuning = current.tuning.copy(bassPct = it.toFloat())); save()
+            current = current.copy(bassPct = it); save()
         })
         balanceCard.addView(sliderRow(
-            "Vocals height", "Voices and instruments in the middle.",
-            0, 200, t.vocalPct.toInt(), "%", accent, step = 5, defaultValue = defaults.vocalPct.toInt()
+            "Vocals & mids", "Voices and instruments in the center (380 Hz–3 kHz).",
+            0, 200, c.vocalPct, "%", accent, step = 5, defaultValue = defaults.vocalPct
         ) {
-            current = current.copy(tuning = current.tuning.copy(vocalPct = it.toFloat())); save()
+            current = current.copy(vocalPct = it); save()
         })
         balanceCard.addView(sliderRow(
-            "Treble height", "Hi-hats and highs on the right.",
-            0, 200, t.treblePct.toInt(), "%", accent, step = 5, defaultValue = defaults.treblePct.toInt()
+            "Treble", "Hi-hats and highs on the right (5.5–12 kHz).",
+            0, 200, c.treblePct, "%", accent, step = 5, defaultValue = defaults.treblePct
         ) {
-            current = current.copy(tuning = current.tuning.copy(treblePct = it.toFloat())); save()
+            current = current.copy(treblePct = it); save()
         })
-        sliders.addView(balanceCard)
-
-        sliders.addView(sectionTitle("Look"))
-        val lookCard = card()
-        lookCard.addView(sliderRow(
-            "Contrast", "100% = spiky like the original, lower = fuller bars.",
-            40, 100, Math.round(t.contrast * 100), "%", accent, step = 5, defaultValue = Math.round(defaults.contrast * 100)
-        ) {
-            current = current.copy(tuning = current.tuning.copy(contrast = it / 100f)); save()
-        })
-        lookCard.addView(sliderRow(
-            "Height", "How tall the bars can grow.",
-            150, 800, t.heightUnits.toInt(), "", accent, step = 25, defaultValue = defaults.heightUnits.toInt()
-        ) {
-            current = current.copy(tuning = current.tuning.copy(heightUnits = it.toFloat())); save()
-        })
-        sliders.addView(lookCard)
+        controlsSlot.addView(balanceCard)
     }
 }

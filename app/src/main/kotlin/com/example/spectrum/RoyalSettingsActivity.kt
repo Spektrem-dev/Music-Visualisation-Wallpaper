@@ -5,8 +5,10 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.hardware.display.DisplayManager
 import android.os.Bundle
 import android.provider.Settings
+import android.view.Display
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -175,15 +177,31 @@ class RoyalSettingsActivity : Activity() {
                 box.addView(pct("Idle brightness", "How bright it is when it is quiet.", 5, 100, current.idleBrightPct, d.idleBrightPct) { v -> change { it.copy(idleBrightPct = v) } })
             }
             3 -> {
-                val summary = label("Current: ${current.fps} fps · ${qualityLabel(current.quality)}", 13f, accent, bold = true)
+                fun summaryText() = "Current: ${current.fps} fps · ${qualityLabel(current.quality)}" +
+                    if (current.autoQuality) " · Auto quality" else ""
+                val summary = label(summaryText(), 13f, accent, bold = true)
                 box.addView(summary)
 
+                val refreshHz = displayRefreshHz()
+                val fpsIdx = when (current.fps) { 30 -> 0; 90 -> 2; else -> 1 }
+                val fps90Note = label(
+                    if (refreshHz < 85f)
+                        "90 fps is opt-in and uses more battery. Your display is currently running at ~${refreshHz.toInt()} Hz, so Aurora will stay capped at 60 fps."
+                    else
+                        "90 fps is opt-in and uses more battery. Runs at 90 fps only while music plays and Battery saver is off; quiet periods drop to 30 fps.",
+                    12.5f, Ui.WARN, bold = true
+                )
+                fps90Note.visibility = if (current.fps == 90) View.VISIBLE else View.GONE
+
                 box.add(label("Frame rate", 15f), 14)
-                box.add(segmented(listOf("60 fps", "30 fps"), if (current.fps == 30) 1 else 0, accent) { i ->
-                    change { it.copy(fps = if (i == 1) 30 else 60) }
-                    summary.text = "Current: ${current.fps} fps · ${qualityLabel(current.quality)}"
+                box.add(segmented(listOf("30 fps", "60 fps", "90 fps"), fpsIdx, accent) { i ->
+                    val chosen = when (i) { 0 -> 30; 2 -> 90; else -> 60 }
+                    change { it.copy(fps = chosen) }
+                    fps90Note.visibility = if (chosen == 90) View.VISIBLE else View.GONE
+                    summary.text = summaryText()
                 }, 6)
-                box.add(label("60 fps is the default and the smoothest. 30 fps uses less battery. Quiet periods stay smooth at 30 fps, release audio after 30 s, and pause after 5 min.", 12f, Ui.MUTED), 4)
+                box.add(label("60 fps is the default. 30 fps uses less battery. 90 fps is opt-in for high-refresh screens. Quiet periods stay smooth at 30 fps, release audio after 30 s, and pause after 5 min.", 12f, Ui.MUTED), 4)
+                box.add(fps90Note, 6)
 
                 box.add(label("Picture quality", 15f), 18)
                 val warning = label(
@@ -194,13 +212,20 @@ class RoyalSettingsActivity : Activity() {
                 box.add(segmented(listOf("Poor 35%", "Medium 50%", "Sharp 75%"), current.quality, accent) { i ->
                     change { it.copy(quality = i) }
                     warning.visibility = if (i == 0) View.VISIBLE else View.GONE
-                    summary.text = "Current: ${current.fps} fps · ${qualityLabel(current.quality)}"
+                    summary.text = summaryText()
                 }, 6)
                 box.add(label("Sharp 75% is the default. Rendering smaller and letting the system scale up saves power.", 12f, Ui.MUTED), 4)
                 box.add(warning, 6)
 
+                box.add(label("Automatic quality under load", 15f), 18)
+                box.add(segmented(listOf("On", "Off"), if (current.autoQuality) 0 else 1, accent) { i ->
+                    change { it.copy(autoQuality = i == 0) }
+                    summary.text = summaryText()
+                }, 6)
+                box.add(label("Temporarily steps resolution down if frames run long or the phone gets hot, then recovers once smooth. Never exceeds your chosen quality.", 12f, Ui.MUTED), 4)
+
                 box.add(secondaryButton("Battery saver: 30 fps and 50%") {
-                    change { it.copy(fps = 30, quality = 1) }; showTab()
+                    change { it.copy(fps = 30, quality = 1, autoQuality = true) }; showTab()
                 }, 16)
 
                 box.add(label("16-bit playback capture (optional)", 15f), 22)
@@ -279,6 +304,13 @@ class RoyalSettingsActivity : Activity() {
         Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
     } catch (ignored: Exception) {
         false
+    }
+
+    private fun displayRefreshHz(): Float = try {
+        val dm = getSystemService(DISPLAY_SERVICE) as? DisplayManager
+        dm?.getDisplay(Display.DEFAULT_DISPLAY)?.refreshRate ?: 60f
+    } catch (ignored: Exception) {
+        60f
     }
 
     private fun showInstrumentsTab() {

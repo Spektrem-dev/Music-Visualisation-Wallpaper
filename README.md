@@ -88,10 +88,10 @@ Android only allows system apps holding `SET_WALLPAPER_COMPONENT` to change the 
 - **Capture & Tick:** `FftCapture` attaches `android.media.audiofx.Visualizer(0)` to the global output mix (1024-sample capture in Auto mode for finer bass resolution, 512-sample capture in Classic mode), polled every `20 ms` (`50 Hz`). Simulation steps (fades, rotation easing) run at a fixed `60 Hz` so timings are independent of 60/90/120 Hz displays.
 - **Renderer:** `SpectrumRenderer` draws a single 1024-column triangle strip (`2048` vertices) textured with the 64x1 `ice.png` gradient.
 - **Modes (`TuningStore` / `DiagnosticsActivity`):**
-  - **Auto (default):** Keeps the spiky bar look with **128 bars of 8 columns** laid out on a warped log frequency scale (`45 Hz` to `15 kHz`, `WARP_HZ = 150 Hz`): ~16% bass (`45–250 Hz`), ~54% vocals/mids (`250 Hz–4 kHz`), ~30% treble (`4–15 kHz`). Applies a `4.5 dB/octave` tilt around `1 kHz`, noise-floor gating (`GATE_MAG2 = 3`), automatic gain scaled to the loudest bars (`RAW_FLOOR = 25`), and user-tunable sliders (step size 5, height step 25):
-    - **Bass height**, **Vocals height**, **Treble height** (`0–200%`, defaults: `25%`, `100%`, `100%`)
-    - **Height** (`heightUnits`)
-    - **Contrast** (`0–100%`, default `70%`, `power^contrast`)
+  - **Auto (default):** Keeps the spiky bar look with **128 bars of 8 columns** laid out on a warped log frequency scale (`45 Hz` to `10 kHz`, `WARP_HZ = 150 Hz`): ~18% bass (`45–250 Hz`), ~59% vocals/mids (`250 Hz–4 kHz`), ~23% treble (`4–10 kHz`). Applies a `4.5 dB/octave` tilt around `1 kHz`, noise-floor gating (`GATE_MAG2 = 3`), automatic gain scaled to the loudest bars (`RAW_FLOOR = 25`), and user-tunable sliders (step size 5, height step 25):
+    - **Bass height**, **Vocals height**, **Treble height** (`0–200%`, defaults: `30%`, `120%`, `115%`)
+    - **Height** (`heightUnits`, default `425`)
+    - **Contrast** (`40–100%`, default `60%`, `power^contrast`)
   - **Classic:** Reproduces the original Spectrum 2.0 math (linear bins `1..126`, tilt `(bin / 16) + 1`, decay `800` per `20 ms` tick, minimum half-height `1`). No sliders.
 - **Idle & Transitions:** After `3 s` of silence, fades to the idle sine-wave ribbon and crossfades back when audio resumes.
 
@@ -110,7 +110,7 @@ Android only allows system apps holding `SET_WALLPAPER_COMPONENT` to change the 
   - **Music tab:** Bass, Voices and mids, Highs (`0–300%`), Beat pulse (`0–300%`), Line speed (`0–300%`), Loud-music limit (`105–295%` or `off` at `300`, default `130%` soft-caps `bass`/`bass_att` and caps beat pulse at `8x`), Sync delay (`0–400 ms`, kept across presets and Reset).
   - **Look tab:** Overall speed (`10–300%`), Trail length (`0–90%`, default `50%`), Glow (`0–300%`), Mirror (`0–100%`), Brightness (`20–200%`).
   - **Idle tab:** Idle speed (`0–100%`, default `25%`), Idle brightness (`5–100%`, default `65%`). Activates after ~`1 s` of silence.
-  - **Quality tab:** Frame rate (`60 fps` default or `30 fps`), Picture quality (`Poor 35%`, `Medium 50%`, `Sharp 75%` default — renders at a fraction of screen resolution via `surfaceHolder.setFixedSize` and lets the compositor scale up), and a one-tap **Battery saver (`30 fps` and `50%`)** button. Android Battery Saver forces `30 fps`.
+  - **Quality tab:** Frame rate (`30 fps`, `60 fps` default, or opt-in `90 fps` — active only while music plays, Battery saver is off, and the display supports `>= 85 Hz`), Picture quality (`Poor 35%`, `Medium 50%`, `Sharp 75%` default — scaled via offscreen `internalScale`), **Automatic quality under load** (`QualityGovernor`, on by default — steps down resolution if frames run long or the device throttles thermally, and recovers once smooth), a one-tap **Battery saver (`30 fps` and `50%`)** button, and the optional **16-bit playback capture** toggle. Android Battery Saver forces `30 fps`.
 
 ### Instrument Analysis (v2.7 Phase A)
 
@@ -259,7 +259,7 @@ FFT bins `1..126` only (~86 Hz to 10.8 kHz at 44.1 kHz; no sub-bass), linear fre
   - The snare detector can trigger falsely on kick and hi-hat onsets when the surrounding mix is quiet, because the unwindowed FFT leaks transients into the `1.2–4 kHz` and `4–8 kHz` bands. Kicks and hi-hats are detected reliably in synthetic tests. (A Hann window on the detector path is left for future work; the main Aurora FFT intentionally remains unwindowed to match Butterchurn.)
   - At very low input levels (peaks below roughly `-25 dB`), 8-bit quantization noise compresses the normalized instrument levels.
 - **Tempo tracker:** Needs ~4–6 s of rhythmic music to lock on; tempos below `60 BPM` or above ~`170 BPM` may lock at double/half speed; non-percussive audio (ambient, pads, speech) leaves speed at `1.0x`.
-- **No 90/120 fps Aurora mode:** Intentionally omitted for battery life (`60 fps` max).
+- **90 fps Aurora mode is opt-in:** Off by default (`60 fps` default), disabled in Battery saver and during quiet/idle (`30 fps`), and capped at `60 fps` on 60 Hz panels.
 
 ---
 

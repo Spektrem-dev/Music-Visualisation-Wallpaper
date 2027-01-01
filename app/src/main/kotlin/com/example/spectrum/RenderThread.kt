@@ -9,45 +9,45 @@ import android.opengl.EGLConfig
 import android.opengl.EGLContext
 import android.opengl.EGLDisplay
 import android.opengl.EGLSurface
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.util.Log
+import android.view.Surface
 import android.view.SurfaceHolder
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import kotlin.math.abs
+import kotlin.math.exp
 
 /**
- * One thread owns EGL, GL resources, audio capture and all animation state, so there are no
- * data races. Sleeps (no GL, no audio) while the wallpaper is not visible, as the original did.
+ * Single-owner render thread for the minimalist Spektrem wallpaper.
  *
- * Battery & performance:
- *  - With music: renders up to the simulation rate (60 Hz) instead of drawing duplicate identical frames
- *    on 90/120/144 Hz displays; audio is still sampled every 20 ms (50 Hz).
- *  - Idle (<30 s quiet): 30 fps; resting (30 s–5 min quiet): 15 fps with audio capture released;
- *    sleeping (>5 min quiet): no drawing at all ([RestGovernor]).
- *  - Multi-step frames (30 fps / 15 fps) evaluate the idle ribbon wave once per rendered frame instead of
- *    computing throwaway intermediate sine waves.
+ * Owns EGL, [SpectrumRenderer], [SpectrumEngine], and audio capture:
+ *  - Uses 16-bit PCM from [PlaybackCaptureHub] when enabled, seamlessly falling back to 8-bit
+ *    [FftCapture] (`Visualizer(0)`) otherwise.
+ *  - Paced by hardware vsync (`eglSwapInterval(1)` with 60 Hz frame-rate hint on API 30+) during
+ *    active music, steady 30 fps during idle/resting, and sleeps after 5 min quiet ([RestGovernor]).
  *  - Settings changes and audio playback restarts are event-driven (SharedPreferences listener +
  *    AudioPlaybackCallback) instead of constant polling.
- *  - A page change of the home screen wakes a resting/sleeping wallpaper for 3 s so the ribbon still turns.
  */
 class RenderThread(
     private val context: Context,
-    private val holder: SurfaceHolder
+    private val holder: SurfaceHolder,
 ) : Thread("SpectrumRender") {
 
     private val lock = ReentrantLock()
     private val cond = lock.newCondition()
     @Volatile private var running = true
     @Volatile private var visible = false
-    @Volatile private var targetRotation = 0f
+    @Volatile private var scrollOffset = 0f
+    @Volatile private var scrollOffsetStep = 0f
     @Volatile private var pokeRequested = false
     @Volatile private var settingsDirty = true
     @Volatile private var musicWakeRequested = false
     @Volatile private var surfaceW = 0
     @Volatile private var surfaceH = 0
-    @Volatile private var surfaceDirty = true
 
     fun setVisible(v: Boolean) = lock.withLock { visible = v; cond.signalAll() }
 
@@ -55,23 +55,26 @@ class RenderThread(
         if (width == surfaceW && height == surfaceH) return
         surfaceW = width
         surfaceH = height
-        surfaceDirty = true
         lock.withLock { cond.signalAll() }
     }
 
-    fun setRotation(deg: Float) {
-        if (deg == targetRotation) return
-        targetRotation = deg
-        pokeRequested = true                       // wake a resting or sleeping wallpaper so the ribbon turns
+    fun setScrollOffset(xOffset: Float, xOffsetStep: Float = 0f) {
+        val clamped = xOffset.coerceIn(0f, 1f)
+        val step = xOffsetStep.coerceAtLeast(0f)
+        if (clamped == scrollOffset && step == scrollOffsetStep) return
+        scrollOffset = clamped
+        scrollOffsetStep = step
+        pokeRequested = true
         lock.withLock { cond.signalAll() }
     }
 
     fun shutdown() {
         lock.withLock { running = false; cond.signalAll() }
-        try { join(2000) } catch (ignored: InterruptedException) {}
+        try { join(2000) } catch (_: InterruptedException) {}
     }
 
     override fun run() {
+        try { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) } catch (_: Throwable) {}
         var egl: Egl? = null
         var renderer: SpectrumRenderer? = null
         val tuningPrefs = context.getSharedPreferences(TuningStore.FILE, Context.MODE_PRIVATE)
@@ -82,23 +85,34 @@ class RenderThread(
         tuningPrefs.registerOnSharedPreferenceChangeListener(tuningListener)
         try {
             egl = Egl(holder)
-            renderer = SpectrumRenderer(context).also { it.init() }
+            applySurfaceFrameRate(0f)
+            renderer = SpectrumRenderer().also { it.init() }
             loop(egl, renderer)
         } catch (t: Throwable) {
             Log.e(TAG, "render thread stopped: ${t.message}", t)
         } finally {
             unregisterPlaybackCallback()
             tuningPrefs.unregisterOnSharedPreferenceChangeListener(tuningListener)
-            capture?.release()
-            try { renderer?.release() } catch (ignored: Throwable) {}
+            stopAudioPoller()
+            try { renderer?.release() } catch (_: Throwable) {}
             egl?.release()
         }
     }
 
-    private var capture: FftCapture? = null
+    private var audioPoller: AsyncFftPoller? = null
     private var audioMgr: AudioManager? = null
     private var playbackCallback: AudioManager.AudioPlaybackCallback? = null
     private var callbackRegistered = false
+
+    private fun startAudioPoller() {
+        if (audioPoller != null) return
+        audioPoller = AsyncFftPoller(context, audioMgr).also { it.start() }
+    }
+
+    private fun stopAudioPoller() {
+        audioPoller?.shutdown()
+        audioPoller = null
+    }
 
     private fun registerPlaybackCallback() {
         if (callbackRegistered) return
@@ -111,11 +125,11 @@ class RenderThread(
                 }
             }
         }.also { playbackCallback = it }
-        try {
+        callbackRegistered = try {
             am.registerAudioPlaybackCallback(cb, Handler(Looper.getMainLooper()))
-            callbackRegistered = true
-        } catch (ignored: Throwable) {
-            callbackRegistered = false
+            true
+        } catch (_: Throwable) {
+            false
         }
     }
 
@@ -123,224 +137,260 @@ class RenderThread(
         if (!callbackRegistered) return
         val am = audioMgr ?: return
         val cb = playbackCallback ?: return
-        try { am.unregisterAudioPlaybackCallback(cb) } catch (ignored: Throwable) {}
+        try { am.unregisterAudioPlaybackCallback(cb) } catch (_: Throwable) {}
         callbackRegistered = false
     }
 
-    private fun captureSizeFor(auto: Boolean) = if (auto) Spectrum.AUTO_CAPTURE_SIZE else Spectrum.CAPTURE_SIZE
+    private var currentFrameRate = -1f
+
+    /**
+     * Uses `FRAME_RATE_COMPATIBILITY_DEFAULT` so 90/120 Hz LTPO phones never suffer refresh-rate
+     * mode-switch stutter when touching/scrolling the launcher (0f = native display refresh rate).
+     */
+    private fun applySurfaceFrameRate(fps: Float) {
+        if (Build.VERSION.SDK_INT < 30 || fps == currentFrameRate) return
+        try {
+            val s = holder.surface
+            if (s != null && s.isValid) {
+                s.setFrameRate(fps, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+                currentFrameRate = fps
+            }
+        } catch (_: Throwable) {}
+    }
 
     private fun loop(egl: Egl, renderer: SpectrumRenderer) {
-        var settings = TuningStore.read(context)
-        var auto = settings.auto
-        settingsDirty = false
-        val autoAnalyzer = AutoAnalyzer(settings.tuning)
-        val classicAnalyzer = SpectrumAnalyzer()
-        val ribbon = RibbonState()
-        var idle = true
-        var waveCounter = 0
-        var wasVisible = false
-        var cap = FftCapture(context, captureSizeFor(auto))
-        capture = cap
-        var rotation = targetRotation
-        var lastNs = System.nanoTime()
-        var tickAcc = Spectrum.AUDIO_TICK_MS
-        var simAcc = 0f
-        var needsDraw = true
-        var lastDrawNs = 0L
-        val gov = RestGovernor()
+        val initialConfig = TuningStore.read(context)
+        val state = RenderLoopState(initialConfig)
+        val engine = SpectrumEngine(initialConfig)
+        val pcmBuf = FloatArray(Spectrum.CAPTURE_SIZE)
         audioMgr = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        var captureOn = false
-        var musicPollNs = 0L
+        registerPlaybackCallback()
+
+        var rotationDeg = Transform.rotationFor(scrollOffset, scrollOffsetStep, initialConfig.scrollTilt)
+        var lastNs = 0L
+        var smoothDt = 1.0 / 60.0
+        var audioPollNs = 0L
+        var wasVisible = false
 
         while (running) {
-            lock.withLock {
-                while (running && !visible) {
-                    if (wasVisible) {
-                        unregisterPlaybackCallback()
-                        cap.release()
-                        captureOn = false
-                        wasVisible = false
-                    }
-                    cond.await()
+            if (!visible) {
+                if (wasVisible) {
+                    stopAudioPoller()
+                    state.onHidden()
+                    wasVisible = false
                 }
+                lock.withLock { while (running && !visible) cond.await() }
+                continue
             }
-            if (!running) break
+
             if (!wasVisible) {
-                registerPlaybackCallback()
-                cap.start()
-                captureOn = true
+                state.onShown()
+                engine.resetToModernIdle()
+                if (!PlaybackCaptureHub.active) {
+                    startAudioPoller()
+                }
                 wasVisible = true
-                gov.wake()
                 lastNs = System.nanoTime()
-                tickAcc = Spectrum.AUDIO_TICK_MS
-                simAcc = Spectrum.SIM_STEP_MS
-                needsDraw = true
+                smoothDt = 1.0 / 60.0
+                audioPollNs = 0L
+                applySurfaceFrameRate(0f)
             }
 
             val now = System.nanoTime()
-
-            // Reload settings immediately only when SharedPreferences actually changed (no polling).
-            if (settingsDirty) {
-                settingsDirty = false
-                val fresh = TuningStore.read(context)
-                if (fresh.auto != auto) {
-                    auto = fresh.auto
-                    cap.release()
-                    cap = FftCapture(context, captureSizeFor(auto))   // classic needs 512, auto 1024
-                    capture = cap
-                    if (captureOn) cap.start()
-                }
-                if (fresh != settings) { settings = fresh; autoAnalyzer.setTuning(fresh.tuning) }
-            }
-
-            val dtMs = ((now - lastNs) / 1_000_000f).coerceIn(0f, 100f)
+            val rawDt = ((now - lastNs) / 1_000_000_000.0).coerceIn(0.001, 0.05)
             lastNs = now
+            // Lightly filter swap-to-swap jitter so flowing idle waves advance at a silky constant speed.
+            smoothDt = if (abs(rawDt - smoothDt) > 0.015) rawDt else smoothDt + (rawDt - smoothDt) * 0.25
+            val dtSec = smoothDt
 
-            // Power: the longer nothing plays, the less work is done (see RestGovernor).
-            if (pokeRequested) { pokeRequested = false; gov.poke(); needsDraw = true }
-            if (musicWakeRequested) {
-                musicWakeRequested = false
-                if (gov.shouldAskIfMusicPlays) { gov.wake(); needsDraw = true }
+            val poked = pokeRequested
+            if (poked) pokeRequested = false
+            val musicWoke = musicWakeRequested
+            if (musicWoke) musicWakeRequested = false
+            val freshConfig = if (settingsDirty) {
+                settingsDirty = false
+                TuningStore.read(context)
+            } else null
+
+            val pcmActive = PlaybackCaptureHub.active
+            val step = state.step(
+                nowNs = now,
+                dtSec = dtSec,
+                pokeRequested = poked,
+                musicWakeRequested = musicWoke,
+                freshConfig = freshConfig,
+                pcmActive = pcmActive,
+                callbackRegistered = callbackRegistered,
+                isMusicActive = { PlaybackCaptureHub.active || (audioMgr?.isMusicActive == true) },
+            )
+
+            if (step.configChanged) {
+                engine.setConfig(state.config)
             }
-            gov.update(dtMs / 1000.0, !idle)
-            // Fallback poll (slower when AudioPlaybackCallback is active) in case an OEM skips callbacks.
-            val pollIntervalNs = if (callbackRegistered) 2_000_000_000L else 500_000_000L
-            if (gov.shouldAskIfMusicPlays && now - musicPollNs > pollIntervalNs) {
-                musicPollNs = now
-                if (audioMgr?.isMusicActive == true) { gov.wake(); needsDraw = true }
+            if (step.releaseCapture) {
+                stopAudioPoller()
+            } else if (step.startCapture) {
+                startAudioPoller()
             }
-            if (gov.captureWanted && !captureOn) {
-                cap.start(); captureOn = true
-            } else if (!gov.captureWanted && captureOn) {
-                cap.release(); captureOn = false; idle = true
-            }
-            if (!gov.drawWanted) {
-                // Asleep: no drawing (the last picture stays on screen); wake on music callback, poke, or timeout.
-                val waitMs = if (callbackRegistered) 2000L else 500L
-                awaitSignal(waitMs * 1_000_000L)
-                lastNs = System.nanoTime()
+
+            // Sleep (0% GPU) after 5 min quiet until music starts, user scrolls, or settings change.
+            if (!step.drawWanted) {
+                waitNs(if (callbackRegistered) 1_000_000_000L else 500_000_000L)
                 continue
             }
 
-            // Audio tick, every 20 ms (50 Hz) like the original updateWave().
-            var audioUpdated = false
-            tickAcc += dtMs
-            if (tickAcc >= Spectrum.AUDIO_TICK_MS) {
-                tickAcc = if (tickAcc >= 2 * Spectrum.AUDIO_TICK_MS) 0f else tickAcc - Spectrum.AUDIO_TICK_MS
-                val data = if (captureOn) cap.poll() else null
-                if (data == null) {
-                    if (!idle) { idle = true; audioUpdated = true }
+            // Ingest latest audio snapshot at ~50 Hz with ZERO Binder IPC on the GL render thread.
+            if (state.captureOn && (audioPollNs == 0L || now - audioPollNs >= AUDIO_INTERVAL_NS)) {
+                audioPollNs = now
+                if (pcmActive && PlaybackCaptureHub.readLatestFloat(pcmBuf)) {
+                    engine.onPcm16(pcmBuf, PlaybackCaptureHub.sampleRateHz)
                 } else {
-                    idle = false
-                    val analyzer: SpectrumSource = if (auto) autoAnalyzer else classicAnalyzer
-                    analyzer.onFft(data, data.size, cap.samplingRateHz)
-                    analyzer.writeColumns(ribbon.top, ribbon.bottom)
-                    audioUpdated = true
+                    val poller = audioPoller
+                    val fft = poller?.latestFft
+                    if (fft != null) {
+                        engine.onVisualizerFft(fft, fft.size, poller.samplingRateHz)
+                    } else {
+                        engine.onSilence()
+                    }
                 }
-                waveCounter++
+            } else if (!state.captureOn) {
+                engine.onSilence()
             }
 
-            // Fixed 60 Hz animation steps, independent of the display refresh rate.
-            simAcc += dtMs
-            var steps = 0
-            while (simAcc >= Spectrum.SIM_STEP_MS && steps < MAX_STEPS) {
-                simAcc -= Spectrum.SIM_STEP_MS
-                steps++
-            }
-            if (steps == MAX_STEPS) simAcc = 0f
+            engine.step(dtSec.toFloat())
+            state.idle = engine.isIdle
 
-            val prevRot = rotation
-            if (steps > 0) {
-                ribbon.stepBatch(steps, idle, waveCounter)
-                if (rotation != targetRotation) {
-                    val keep = Math.pow(0.75, steps.toDouble()).toFloat()
-                    rotation = targetRotation + (rotation - targetRotation) * keep
-                    if (abs(targetRotation - rotation) < 0.001f) rotation = targetRotation
-                }
+            val targetRot = Transform.rotationFor(scrollOffset, scrollOffsetStep, state.config.scrollTilt)
+            if (rotationDeg != targetRot) {
+                rotationDeg += (targetRot - rotationDeg) * (1f - exp(-dtSec.toFloat() / 0.058f))
+                if (abs(targetRot - rotationDeg) < 0.01f) rotationDeg = targetRot
             }
-            val rotChanged = rotation != prevRot
-            val simChanged = steps > 0 && (idle || ribbon.isFadingIn)
-            if (surfaceDirty) { surfaceDirty = false; needsDraw = true }
-            if (audioUpdated || simChanged || rotChanged) needsDraw = true
+            val spinning = abs(targetRot - rotationDeg) > 0.05f
 
-            val limit = gov.fpsLimit(if (idle) 30 else 0)
-            // Nothing new to display yet (e.g., extra vsyncs on 60/90/120/144 Hz displays between 50 Hz audio ticks
-            // or 60 Hz sim steps): sleep precisely until the next event that can change the picture.
-            if (!needsDraw) {
-                val nextTickNs = ((Spectrum.AUDIO_TICK_MS - tickAcc).coerceAtLeast(0.2f) * 1_000_000f).toLong()
-                val simMatters = idle || ribbon.isFadingIn || rotation != targetRotation
-                val eventWaitNs = if (simMatters) {
-                    val nextSimNs = ((Spectrum.SIM_STEP_MS - simAcc).coerceAtLeast(0.2f) * 1_000_000f).toLong()
-                    minOf(nextSimNs, nextTickNs)
-                } else nextTickNs
-                val waitNs = if (limit > 0) {
-                    val frameWait = (1_000_000_000L / limit) - (System.nanoTime() - lastDrawNs)
-                    maxOf(eventWaitNs, frameWait)
-                } else eventWaitNs
-                if (waitNs > 150_000L) awaitSignal(waitNs - 100_000L)
-                continue
+            // Power-aware vsync refresh-rate hint (FRAME_RATE_COMPATIBILITY_DEFAULT prevents LTPO stutter):
+            //  - Spinning or active music: 0f (native 60/120 Hz for silky motion)
+            //  - Calm idle (<30 s quiet):  60f (cuts GPU/display power in half on 120 Hz screens)
+            //  - Resting (>30 s quiet):    30f (minimal background draw)
+            val targetFps = when {
+                spinning || !state.idle -> 0f
+                state.governor.stage == RestGovernor.Stage.RESTING -> 30f
+                else -> 60f
             }
+            applySurfaceFrameRate(targetFps)
 
             var w = surfaceW
             var h = surfaceH
             if (w <= 0 || h <= 0) {
-                val size = egl.size()
-                w = size[0]
-                h = size[1]
+                val sz = egl.size()
+                w = sz[0]
+                h = sz[1]
             }
             if (w > 0 && h > 0) {
-                renderer.draw(ribbon.top, ribbon.bottom, rotation, w, h)
-                needsDraw = false
-                lastDrawNs = System.nanoTime()
-            }
-            if (!egl.swap()) break   // surface lost: stop, the service recreates the thread
-
-            // Idle: 30 fps, resting: 15 fps (see RestGovernor). Active skips duplicate frames above via needsDraw.
-            if (limit > 0) {
-                val remainingNs = 1_000_000_000L / limit - (System.nanoTime() - now)
-                if (remainingNs > 2_000_000L) {
-                    awaitSignal(remainingNs - 1_000_000L)
-                }
+                renderer.draw(
+                    bars = engine.bars,
+                    peaks = engine.peaks,
+                    config = state.config,
+                    tiltDeg = rotationDeg,
+                    energy = engine.energy,
+                    width = w,
+                    height = h,
+                    centers = engine.centers,
+                    legacyIdleMix = engine.legacyIdleMix,
+                    legacyTick = engine.legacyRibbonTick,
+                )
+                if (!egl.swap()) break
             }
         }
     }
 
-    /** Interruptible wait so hide, shutdown, page-scroll poke, settings, or music start wake immediately. */
-    private fun awaitSignal(nanos: Long) {
-        if (nanos <= 0L) return
+    private fun waitNs(ns: Long) {
+        if (ns <= 0L) return
         lock.withLock {
-            if (running && visible && !pokeRequested && !musicWakeRequested && !settingsDirty && !surfaceDirty) {
-                try { cond.awaitNanos(nanos) } catch (ignored: InterruptedException) {}
+            if (running && visible && !pokeRequested && !settingsDirty && !musicWakeRequested) {
+                try { cond.awaitNanos(ns) } catch (_: InterruptedException) {}
             }
         }
     }
 
+    /**
+     * Polls [FftCapture] (`Visualizer(0)`) on a dedicated background thread so Binder IPC to
+     * `audioserver` can never stall EGL frame submission on the GL render thread.
+     * Backs off from 50 Hz to ~8 Hz when silent and no music is active to cut idle CPU wakeups by 6x.
+     */
+    private class AsyncFftPoller(
+        private val context: Context,
+        private val audioMgr: AudioManager?,
+    ) : Thread("SpectrumAudioPoll") {
+        @Volatile private var alive = true
+        @Volatile var latestFft: ByteArray? = null
+            private set
+        @Volatile var samplingRateHz: Int = 44100
+            private set
+
+        private val buffers = arrayOf(ByteArray(Spectrum.CAPTURE_SIZE), ByteArray(Spectrum.CAPTURE_SIZE))
+        private var writeIdx = 0
+
+        fun shutdown() {
+            alive = false
+            interrupt()
+            try { join(400) } catch (_: InterruptedException) {}
+        }
+
+        override fun run() {
+            try { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) } catch (_: Throwable) {}
+            val cap = FftCapture(context, Spectrum.CAPTURE_SIZE)
+            try {
+                cap.start()
+                while (alive) {
+                    val raw = cap.poll()
+                    samplingRateHz = cap.samplingRateHz
+                    val sleepMs: Long
+                    if (raw != null) {
+                        val dst = if (buffers[writeIdx].size == raw.size) buffers[writeIdx] else ByteArray(raw.size).also { buffers[writeIdx] = it }
+                        System.arraycopy(raw, 0, dst, 0, raw.size)
+                        latestFft = dst
+                        writeIdx = writeIdx xor 1
+                        sleepMs = 20L
+                    } else {
+                        latestFft = null
+                        sleepMs = if (audioMgr?.isMusicActive == true) 20L else 120L
+                    }
+                    try { sleep(sleepMs) } catch (_: InterruptedException) { break }
+                }
+            } finally {
+                cap.release()
+            }
+        }
+    }
+
+    /** Minimal EGL 1.4 boilerplate for a single ES 2.0 window surface. */
     private class Egl(holder: SurfaceHolder) {
-        private val display: EGLDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        private val display: EGLDisplay
         private val context: EGLContext
         private val surface: EGLSurface
         private val dims = IntArray(1)
 
         init {
-            val version = IntArray(2)
-            check(EGL14.eglInitialize(display, version, 0, version, 1)) { "eglInitialize failed" }
-            val attribs = intArrayOf(
-                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+            display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+            val ver = IntArray(2)
+            check(EGL14.eglInitialize(display, ver, 0, ver, 1)) { "eglInitialize failed" }
+            val attrs = intArrayOf(
                 EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
-                EGL14.EGL_NONE
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                EGL14.EGL_NONE,
             )
             val configs = arrayOfNulls<EGLConfig>(1)
-            val num = IntArray(1)
-            check(EGL14.eglChooseConfig(display, attribs, 0, configs, 0, 1, num, 0) && num[0] > 0) {
-                "no EGL config"
+            val n = IntArray(1)
+            check(EGL14.eglChooseConfig(display, attrs, 0, configs, 0, 1, n, 0) && n[0] > 0) {
+                "eglChooseConfig failed"
             }
-            val config = configs[0]
+            val config = configs[0]!!
             context = EGL14.eglCreateContext(
                 display, config, EGL14.EGL_NO_CONTEXT,
-                intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
+                intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0,
             )
             surface = EGL14.eglCreateWindowSurface(
-                display, config, holder.surface, intArrayOf(EGL14.EGL_NONE), 0
+                display, config, holder.surface, intArrayOf(EGL14.EGL_NONE), 0,
             )
             check(EGL14.eglMakeCurrent(display, surface, surface, context)) { "eglMakeCurrent failed" }
             EGL14.eglSwapInterval(display, 1)
@@ -365,7 +415,111 @@ class RenderThread(
 
     private companion object {
         const val TAG = "SpectrumRender"
-        /** Most 60 Hz simulation steps taken in one frame (4 at 15 fps would be exactly enough, so a little spare). */
-        const val MAX_STEPS = 7
+        const val AUDIO_INTERVAL_NS = 20_000_000L
+    }
+}
+
+/**
+ * Pure-Kotlin state machine driving [RenderThread.loop] decisions for config reloads,
+ * [RestGovernor] power transitions, poke/music wake signals, and 16-bit PCM vs Visualizer capture lifecycle.
+ */
+internal class RenderLoopState(
+    initialConfig: SpectrumConfig,
+    val governor: RestGovernor = RestGovernor(),
+) {
+    data class StepResult(
+        val configChanged: Boolean,
+        val startCapture: Boolean,
+        val releaseCapture: Boolean,
+        val drawWanted: Boolean,
+        val resetIdlePacing: Boolean,
+    )
+
+    var config: SpectrumConfig = initialConfig.normalized()
+        private set
+    var captureOn: Boolean = false
+        private set
+    var visualizerActive: Boolean = false
+        private set
+    var idle: Boolean = true
+    var musicPollNs: Long = 0L
+
+    fun onShown() {
+        captureOn = true
+        visualizerActive = true
+        governor.wake()
+        musicPollNs = 0L
+    }
+
+    fun onHidden() {
+        captureOn = false
+        visualizerActive = false
+    }
+
+    fun step(
+        nowNs: Long,
+        dtSec: Double,
+        pokeRequested: Boolean,
+        musicWakeRequested: Boolean,
+        freshConfig: SpectrumConfig?,
+        pcmActive: Boolean = false,
+        callbackRegistered: Boolean,
+        isMusicActive: () -> Boolean,
+    ): StepResult {
+        var configChanged = false
+        var resetIdlePacing = false
+
+        if (freshConfig != null) {
+            val norm = freshConfig.normalized()
+            if (norm != config) {
+                config = norm
+                configChanged = true
+                governor.poke()
+                resetIdlePacing = true
+            }
+        }
+
+        if (pokeRequested) {
+            governor.poke()
+            resetIdlePacing = true
+        }
+        if (musicWakeRequested && governor.shouldAskIfMusicPlays) {
+            governor.wake()
+            resetIdlePacing = true
+        }
+
+        governor.update(dtSec, !idle)
+
+        val pollIntervalNs = if (callbackRegistered) 2_000_000_000L else 500_000_000L
+        if (governor.shouldAskIfMusicPlays && nowNs - musicPollNs > pollIntervalNs) {
+            musicPollNs = nowNs
+            if (isMusicActive()) {
+                governor.wake()
+                resetIdlePacing = true
+            }
+        }
+
+        captureOn = governor.captureWanted
+        if (!captureOn) idle = true
+
+        // Visualizer(0) is only needed when capture is wanted AND 16-bit PlaybackCaptureHub is inactive.
+        val wantVisualizer = captureOn && !pcmActive
+        var startCapture = false
+        var releaseCapture = false
+        if (wantVisualizer && !visualizerActive) {
+            visualizerActive = true
+            startCapture = true
+        } else if (!wantVisualizer && visualizerActive) {
+            visualizerActive = false
+            releaseCapture = true
+        }
+
+        return StepResult(
+            configChanged = configChanged,
+            startCapture = startCapture,
+            releaseCapture = releaseCapture,
+            drawWanted = governor.drawWanted,
+            resetIdlePacing = resetIdlePacing,
+        )
     }
 }

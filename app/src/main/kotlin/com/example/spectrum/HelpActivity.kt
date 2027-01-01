@@ -112,8 +112,7 @@ class HelpActivity : Activity() {
 
     /** Starts a capture on the output mix for a moment and reports what happened. */
     private fun testAudio() {
-        val auto = TuningStore.read(this).auto
-        val capture = FftCapture(this, if (auto) Spectrum.AUTO_CAPTURE_SIZE else Spectrum.CAPTURE_SIZE)
+        val capture = FftCapture(this, Spectrum.CAPTURE_SIZE)
         capture.start()
         audioResult.text = "Testing..."
         handler.postDelayed({

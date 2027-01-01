@@ -1,524 +1,524 @@
 package com.example.spectrum
 
-import kotlin.math.abs
+import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
- * Pure-Kotlin core of the Spektrem wallpaper (no Android dependencies, unit-testable).
- *
- * Everything here is a faithful port of the original vis3 "spectrum" visualization
- * (Visualization3RS.update() + waveform.bc), recovered by reverse engineering, with the
- * fixes listed in the README.
+ * Pure-Kotlin DSP and animation core for the rebuilt minimalist Spektrem wallpaper
+ * (zero Android dependencies, fully unit-testable).
  */
 object Spectrum {
-    const val COLUMNS = 1024
-    const val CAPTURE_SIZE = 512
-    const val MAX_BINS = 512
-    const val DECAY_PER_TICK = 800
-    const val LEVEL_MAX = 32767
-    const val HEIGHT_DIVISOR = 8
-    const val UNIT_SCALE = 0.004165f
-    const val FADE_OUT_FRAMES = 100
-    const val FADE_IN_FRAMES = 15
-    const val AUDIO_TICK_MS = 20f
+    const val MAX_BARS = 64
+    const val CAPTURE_SIZE = 1024
+    const val FFT_BINS = CAPTURE_SIZE / 2
     const val SILENCE_TIMEOUT_MS = 3000L
-    /** The original counted fades per rendered frame (60 Hz devices). We simulate at a fixed 60 Hz. */
-    const val SIM_STEP_MS = 1000f / 60f
 
-    /** Set to true to reproduce the original 16-bit overflow quirk (classic analyzer only). */
-    const val LEGACY_OVERFLOW = false
-
-    // ---- Auto analyzer ("Spektrem Auto"): original spiky look, vocals in the middle ----
-    const val AUTO_CAPTURE_SIZE = 1024
-    /** 128 bars of exactly 8 columns each, the same bar width as the original. */
-    const val BARS = 128
-    const val COLUMNS_PER_BAR = COLUMNS / BARS
+    // Frequency layout: warped-log mapping (45 Hz .. 12 kHz) so bass, vocals, and treble stay balanced.
     const val F_LO = 45f
-    const val F_BASS_HI = 250f
-    const val F_VOCAL_HI = 4000f
-    const val F_TREBLE_HI = 15000f
-    /**
-     * Frequency to bar position is log(f + WARP): almost linear below this, logarithmic above. Gives
-     * about 16% of the bars to bass, 54% to vocals/mids (centred near 1.5 kHz), 30% to treble.
-     */
-    const val WARP_HZ = 150f
+    const val F_HI = 12000f
+    const val WARP_HZ = 180f
     const val TILT_PIVOT_HZ = 1000f
-    /** Zone gains are flat inside a zone and ramp between these frequencies. */
-    const val BASS_FLAT_END_HZ = 200f
-    const val VOCAL_FLAT_START_HZ = 400f
-    const val VOCAL_FLAT_END_HZ = 3000f
-    const val TREBLE_FLAT_START_HZ = 6000f
-    /** Neutral (100%) zone gains found with synthetic music-like input: vocals and treble lifted a little. */
-    const val BASE_BASS_DB = 0f
-    const val BASE_VOCAL_DB = 2f
-    const val BASE_TREBLE_DB = 4f
-    /** FFT bins with magnitude^2 below this are one-LSB noise of the 8-bit capture. */
-    const val GATE_MAG2 = 3f
+    const val TILT_DB_PER_OCTAVE = 3.0f
+
+    // Zone crossover frequencies (Hz) for Bass / Vocals / Treble sliders.
+    const val BASS_END_HZ = 220f
+    const val VOCAL_START_HZ = 380f
+    const val VOCAL_END_HZ = 3000f
+    const val TREBLE_START_HZ = 5500f
+
+    // Noise gates and AGC floor for 8-bit Visualizer FFT and 16-bit float PCM FFT.
+    const val GATE_MAG2_BYTE = 3.5f
+    const val RAW_FLOOR_BYTE = 24f
+    const val GATE_MAG2_PCM = 1.0e-6f
+    const val RAW_FLOOR_PCM = 2.0e-5f
+}
+
+/**
+ * Allocation-free radix-2 Cooley-Tukey real FFT with Hann windowing for 16-bit float PCM input.
+ */
+class RealFft(val size: Int = Spectrum.CAPTURE_SIZE) {
+    init {
+        require(size > 0 && (size and (size - 1)) == 0) { "FFT size must be power of two, got $size" }
+    }
+
+    private val bits = Integer.numberOfTrailingZeros(size)
+    private val bitRev = IntArray(size) { i ->
+        var x = i
+        var r = 0
+        repeat(bits) { r = (r shl 1) or (x and 1); x = x shr 1 }
+        r
+    }
+    private val hann = FloatArray(size) { i ->
+        (0.5 * (1.0 - cos(2.0 * PI * i / (size - 1)))).toFloat()
+    }
+    private val twCos = FloatArray(size / 2) { i -> cos(2.0 * PI * i / size).toFloat() }
+    private val twSin = FloatArray(size / 2) { i -> (-sin(2.0 * PI * i / size)).toFloat() }
+    private val re = FloatArray(size)
+    private val im = FloatArray(size)
+
     /**
-     * Automatic gain normalises to the loudest bars, whatever the volume. Near silence it must not blow
-     * noise up: if even the loudest raw FFT bin is weaker than this (magnitude^2, about magnitude 5)
-     * the whole display fades in proportion instead.
+     * Computes power spectrum (magnitude^2) for bins `0 until size / 2` from mono float PCM in `-1..1`.
+     * Normalized by `(size / 4)^2` so a full-scale sine wave peaks near `1.0`.
      */
-    const val RAW_FLOOR = 25f
-    const val REF_DECAY_PER_TICK = 0.99f
-    /** Bars fall by this fraction of full height per 20 ms tick (original: about 100 units of ~400). */
-    const val FALL_FRACTION = 0.25f
+    fun computeMagSq(pcm: FloatArray, outMagSq: FloatArray) {
+        val n = size
+        val limit = min(pcm.size, n)
+        for (i in 0 until limit) {
+            val rev = bitRev[i]
+            re[rev] = pcm[i] * hann[i]
+            im[rev] = 0f
+        }
+        for (i in limit until n) {
+            val rev = bitRev[i]
+            re[rev] = 0f
+            im[rev] = 0f
+        }
+
+        var len = 2
+        while (len <= n) {
+            val half = len shr 1
+            val step = n / len
+            var i = 0
+            while (i < n) {
+                var tw = 0
+                for (j in 0 until half) {
+                    val uRe = re[i + j]
+                    val uIm = im[i + j]
+                    val k = i + j + half
+                    val c = twCos[tw]
+                    val s = twSin[tw]
+                    val vRe = re[k] * c - im[k] * s
+                    val vIm = re[k] * s + im[k] * c
+                    re[i + j] = uRe + vRe
+                    im[i + j] = uIm + vIm
+                    re[k] = uRe - vRe
+                    im[k] = uIm - vIm
+                    tw += step
+                }
+                i += len
+            }
+            len = len shl 1
+        }
+
+        val norm = 1f / ((n * 0.25f) * (n * 0.25f))
+        val bins = min(outMagSq.size, n / 2)
+        for (b in 0 until bins) {
+            outMagSq[b] = (re[b] * re[b] + im[b] * im[b]) * norm
+        }
+    }
 }
 
-/** What the render thread needs from an analyzer. */
-interface SpectrumSource {
-    fun onFft(fft: ByteArray, size: Int, sampleRateHz: Int)
-    fun writeColumns(top: FloatArray, bottom: FloatArray)
-}
+/**
+ * Core minimalist spectrum analyzer + physics + serene idle wave generator.
+ *
+ * Accepts either 16-bit float PCM (via [onPcm16]) or Android 8-bit `Visualizer.getFft()` bytes
+ * (via [onVisualizerFft]), maps frequencies cleanly into [activeBarCount] bars, applies adaptive gain,
+ * frame-rate-independent smoothing, peak-hold caps, and cross-fades smoothly into a calm idle horizon
+ * wave during silence.
+ */
+class SpectrumEngine(initialConfig: SpectrumConfig = SpectrumConfig()) {
 
-/** FFT bytes (Visualizer.getFft layout) to per-bin levels to column heights. */
-class SpectrumAnalyzer(private val legacyOverflow: Boolean = Spectrum.LEGACY_OVERFLOW) : SpectrumSource {
-    private val levels = IntArray(Spectrum.MAX_BINS)
-
-    /** Number of source slots used when stretching bins across columns (original: len2). */
-    var binCount = 0
+    var config: SpectrumConfig = initialConfig.normalized()
         private set
 
-    fun level(bin: Int): Int = levels[bin]
+    val activeBarCount: Int get() = config.barCount
 
-    override fun onFft(fft: ByteArray, size: Int, sampleRateHz: Int) = update(fft, size)
-    override fun writeColumns(top: FloatArray, bottom: FloatArray) = fillColumns(top, bottom)
+    /** Final rendered bar heights in `0f..1f` (entries `0 until activeBarCount`). */
+    val bars = FloatArray(Spectrum.MAX_BARS)
 
-    /**
-     * One audio tick. Bins 1..len2-2 are processed; byte 2i / 2i+1 are real / imaginary of bin i.
-     * level = (i/16 + 1) * (re^2 + im^2), saturated (fixed) or wrapped to 16 bit (legacy),
-     * then limited to fall at most DECAY_PER_TICK per tick.
-     */
-    fun update(fft: ByteArray, size: Int = fft.size) {
-        val len = size / 2
-        var len2 = len / 2
-        if (len2 > levels.size) len2 = levels.size
-        binCount = len2
-        for (i in 1 until len2 - 1) {
-            val re = fft[i * 2].toInt()
-            val im = fft[i * 2 + 1].toInt()
-            var v = ((i / 16) + 1) * (re * re + im * im)
-            v = if (legacyOverflow) v.toShort().toInt() else min(v, Spectrum.LEVEL_MAX)
-            val old = levels[i]
-            if (v < old - Spectrum.DECAY_PER_TICK) {
-                v = old - Spectrum.DECAY_PER_TICK
-                if (legacyOverflow) v = v.toShort().toInt()
-            }
-            levels[i] = v
-        }
-    }
+    /** Final peak-hold cap positions in `0f..1f` (entries `0 until activeBarCount`). */
+    val peaks = FloatArray(Spectrum.MAX_BARS)
 
-    /**
-     * Stretch bins across [columns] columns (nearest neighbour, Bresenham style, as the original),
-     * half-height = level / 8 (integer division) with a minimum of 1.
-     */
-    fun fillColumns(top: FloatArray, bottom: FloatArray, columns: Int = Spectrum.COLUMNS) {
-        val len2 = binCount
-        if (len2 <= 0) return
-        var src = 0
-        var cnt = 0
-        for (c in 0 until columns) {
-            var v = (levels[src] / Spectrum.HEIGHT_DIVISOR).toFloat()
-            if (v < 1f && v > -1f) v = 1f
-            top[c] = v
-            bottom[c] = -v
-            cnt += len2
-            if (cnt > columns) {
-                src++
-                cnt -= columns
-            }
-        }
-    }
-}
+    /** Vertical center offset in `-1f..1f` (0 for live & modern idle; squiggly offset for legacy idle). */
+    val centers = FloatArray(Spectrum.MAX_BARS)
 
-/**
- * User-adjustable balance of the Auto analyzer. The three zone levels are percentages of the neutral
- * height of that zone (100 = unchanged, 25 = a quarter as tall, bars stay the same width), tilt is in
- * dB per octave around 1 kHz, heightUnits is the height of the tallest bar.
- */
-data class AutoTuning(
-    val bassPct: Float = 25f,
-    val vocalPct: Float = 100f,
-    val treblePct: Float = 100f,
-    val tiltDbPerOctave: Float = 4.5f,
-    val heightUnits: Float = 400f,
-    /** 1.0 = heights proportional to power (the original). Lower = fuller, quieter bars show more. */
-    val contrast: Float = 0.7f,
-    /** The loudest `refRank` bars are allowed to reach full height; 1 = scale to the single loudest bar. */
-    val refRank: Int = 4
-) {
-    /**
-     * Displayed height = (power ratio)^contrast, so a *height* percentage p needs a power gain of
-     * p^(1/contrast), i.e. 10*log10(p/100)/contrast dB. Bass 25% therefore really is 25% as tall.
-     */
-    private fun db(pct: Float) = (10.0 * Math.log10(Math.max(pct, 1f) / 100.0) / contrast).toFloat()
-    val bassDb get() = Spectrum.BASE_BASS_DB + db(bassPct)
-    val vocalDb get() = Spectrum.BASE_VOCAL_DB + db(vocalPct)
-    val trebleDb get() = Spectrum.BASE_TREBLE_DB + db(treblePct)
-}
+    /** Smoothed overall musical energy in `0f..1f`. */
+    var energy: Float = 0f
+        private set
 
-/**
- * "Spektrem Auto": keeps the original look (128 equal-width spiky bars of 8 columns, instant rise,
- * quick fall, heights proportional to power) but chooses which frequency each bar shows: bass on the
- * left, vocals/mids across the middle, treble on the right. Levels are balanced with a 4.5 dB/octave
- * tilt plus per-zone gains (bass is muted by height only, never by width), and the height is
- * normalised automatically so it looks the same at any volume.
- *
- * Deliberately NOT done (it made v1.1 look like the waveform wallpaper): averaging inside a bar,
- * blending neighbouring bars, or compressing levels to dB.
- */
-class AutoAnalyzer(initial: AutoTuning = AutoTuning()) : SpectrumSource {
-    private val bars = Spectrum.BARS
-    private var tuning = initial
-    private val height = FloatArray(bars)
-    private val weighted = FloatArray(bars)
-    private val sorted = FloatArray(bars)
-    private var topK = FloatArray(max(1, initial.refRank))
-    private val lo = IntArray(bars)
-    private val hi = IntArray(bars)
-    private val frac = FloatArray(bars)
-    private val interpolate = BooleanArray(bars)
-    private val startHz = FloatArray(bars + 1)
-    private val centreHz = FloatArray(bars)
-    private val weight = FloatArray(bars)
-    private var mag2 = FloatArray(0)
-    private var maxBin = 0
-    private var cfgSize = -1
-    private var cfgRate = -1
-    private var weightsDirty = true
-    private var ref = 1f
+    /** True when the engine is currently in silence / idle wave mode. */
+    var isIdle: Boolean = true
+        private set
 
-    fun setTuning(t: AutoTuning) {
-        if (t != tuning) { tuning = t; weightsDirty = true }
-    }
+    /** Smooth transition progress (`0f..1f`) from Modern idle into the Legacy squiggly ribbon. */
+    val legacyIdleMix: Float
+        get() = if (config.idleStyle == IdleStyle.LEGACY) legacyRamp.coerceIn(0f, 1f) else 0f
 
-    fun barHeight(b: Int): Float = height[b]
-    /** Lower edge of bar b in Hz (valid after the first onFft call; b = BARS gives the top edge). */
-    fun barStartHz(b: Int): Float = startHz[b]
+    /** Current 60 Hz phase tick for the analytical per-pixel Legacy squiggly ribbon shader. */
+    val legacyRibbonTick: Float
+        get() = legacyTick.toFloat()
 
-    private fun log2(x: Float): Float = (Math.log(x.toDouble()) / Math.log(2.0)).toFloat()
+    private val fft = RealFft(Spectrum.CAPTURE_SIZE)
+    private val magSq = FloatArray(Spectrum.FFT_BINS)
+    private val targetBars = FloatArray(Spectrum.MAX_BARS)
+    private val liveBars = FloatArray(Spectrum.MAX_BARS)
+    private val idleBars = FloatArray(Spectrum.MAX_BARS)
+    private val livePeaks = FloatArray(Spectrum.MAX_BARS)
+    private val peakHoldSec = FloatArray(Spectrum.MAX_BARS)
+    private val tempSmooth = FloatArray(Spectrum.MAX_BARS)
 
-    private fun configure(size: Int, rate: Int) {
-        cfgSize = size
-        cfgRate = rate
-        val bins = size / 2
-        mag2 = FloatArray(bins)
-        val binHz = rate.toFloat() / size
-        val fTop = min(Spectrum.F_TREBLE_HI, rate / 2f * 0.9f)
-        val w = Spectrum.WARP_HZ
-        val ratio = ((fTop + w) / (Spectrum.F_LO + w)).toDouble()
-        for (b in 0..bars) {
-            startHz[b] = ((Spectrum.F_LO + w) * Math.pow(ratio, b.toDouble() / bars)).toFloat() - w
-        }
-        var highestBin = 1
-        for (b in 0 until bars) {
-            val fa = startHz[b]
-            val fb = startHz[b + 1]
-            centreHz[b] = Math.sqrt((fa * fb).toDouble()).toFloat()
-            val ka = fa / binHz
-            val kb = fb / binHz
-            val l = Math.ceil(ka.toDouble()).toInt()
-            val h = Math.floor(kb.toDouble()).toInt()
-            if (h < l) {
-                // narrower than one FFT bin (bass): read between the two neighbouring bins, so every
-                // bar still gets its own height and keeps the same width as all the others
-                val kc = (ka + kb) / 2f
-                val i = kc.toInt().coerceIn(1, bins - 2)
-                interpolate[b] = true
-                lo[b] = i
-                hi[b] = i + 1
-                frac[b] = (kc - i).coerceIn(0f, 1f)
-                if (i + 1 > highestBin) highestBin = i + 1
-            } else {
-                interpolate[b] = false
-                lo[b] = l.coerceIn(1, bins - 1)
-                hi[b] = h.coerceIn(lo[b], bins - 1)
-                if (hi[b] > highestBin) highestBin = hi[b]
-            }
-        }
-        maxBin = highestBin
-        weightsDirty = true
-    }
+    // Precomputed frequency-to-bar table (rebuilt only when barCount, fftSize, or sampleRate changes).
+    private var tableBarCount = -1
+    private var tableBins = -1
+    private var tableRate = -1
+    private val barLoBin = IntArray(Spectrum.MAX_BARS)
+    private val barHiBin = IntArray(Spectrum.MAX_BARS)
+    private val barCenterHz = FloatArray(Spectrum.MAX_BARS)
+    private val barWeight = FloatArray(Spectrum.MAX_BARS)
 
-    private fun recomputeWeights() {
-        val t = tuning
-        val x1 = log2(Spectrum.BASS_FLAT_END_HZ)
-        val x2 = log2(Spectrum.VOCAL_FLAT_START_HZ)
-        val x3 = log2(Spectrum.VOCAL_FLAT_END_HZ)
-        val x4 = log2(Spectrum.TREBLE_FLAT_START_HZ)
-        for (b in 0 until bars) {
-            val x = log2(centreHz[b])
-            // Zone gain: flat inside each zone (so "bass 25%" really is 25% for the whole bass area),
-            // a short linear-in-log-frequency ramp between zones so there are no steps.
-            val zone = when {
-                x <= x1 -> t.bassDb
-                x <= x2 -> t.bassDb + (t.vocalDb - t.bassDb) * (x - x1) / (x2 - x1)
-                x <= x3 -> t.vocalDb
-                x <= x4 -> t.vocalDb + (t.trebleDb - t.vocalDb) * (x - x3) / (x4 - x3)
-                else -> t.trebleDb
-            }
-            val db = t.tiltDbPerOctave * log2(centreHz[b] / Spectrum.TILT_PIVOT_HZ) + zone
-            weight[b] = Math.pow(10.0, db / 10.0).toFloat()
-        }
-        weightsDirty = false
-    }
-
-    override fun onFft(fft: ByteArray, size: Int, sampleRateHz: Int) {
-        if (size < 8 || sampleRateHz <= 0) return
-        if (size != cfgSize || sampleRateHz != cfgRate) configure(size, sampleRateHz)
-        if (weightsDirty) recomputeWeights()
-        // Only compute magnitudes up to the highest FFT bin actually used by any bar.
-        val lastBin = maxBin
-        for (k in 1..lastBin) {
-            val re = fft[k * 2].toInt()
-            val im = fft[k * 2 + 1].toInt()
-            val m2 = (re * re + im * im).toFloat()
-            mag2[k] = if (m2 < Spectrum.GATE_MAG2) 0f else m2
-        }
-        val rank = tuning.refRank.coerceIn(1, bars)
-        val useTopK = rank in 2..16
-        if (useTopK) {
-            if (topK.size != rank) topK = FloatArray(rank)
-            topK.fill(0f)
-        }
-        var peak = 0f
-        var rawPeak = 0f
-        for (b in 0 until bars) {
-            val m: Float
-            if (interpolate[b]) {
-                val i0 = lo[b]
-                val f = frac[b]
-                m = mag2[i0] * (1f - f) + mag2[hi[b]] * f
-            } else {
-                var best = 0f
-                val end = hi[b]
-                for (i in lo[b]..end) if (mag2[i] > best) best = mag2[i]   // peak, not average: keeps the spikes
-                m = best
-            }
-            if (m > rawPeak) rawPeak = m
-            val p = m * weight[b]
-            weighted[b] = p
-            if (p > peak) peak = p
-            if (useTopK && p > topK[rank - 1]) {
-                var j = rank - 1
-                while (j > 0 && p > topK[j - 1]) {
-                    topK[j] = topK[j - 1]
-                    j--
-                }
-                topK[j] = p
-            }
-        }
-        val candidate = when {
-            rank <= 1 -> peak
-            useTopK -> topK[rank - 1]
-            else -> {
-                System.arraycopy(weighted, 0, sorted, 0, bars)
-                java.util.Arrays.sort(sorted)
-                sorted[(bars - rank).coerceIn(0, bars - 1)]
-            }
-        }
-        ref = max(max(candidate, ref * Spectrum.REF_DECAY_PER_TICK), 1e-6f)
-        val invRef = 1f / ref
-        val quiet = min(1f, rawPeak / Spectrum.RAW_FLOOR)      // 1 = normal level, fades the display near silence
-        val full = tuning.heightUnits
-        val fullQuiet = full * quiet
-        val fall = full * Spectrum.FALL_FRACTION
-        val gamma = tuning.contrast
-        val gammaD = gamma.toDouble()
-        for (b in 0 until bars) {
-            val r = min(weighted[b] * invRef, 1f)
-            val shaped = when {
-                r <= 0f -> 0f
-                r >= 1f -> 1f
-                gamma == 1f -> r
-                gamma == 0.5f -> kotlin.math.sqrt(r)
-                else -> Math.pow(r.toDouble(), gammaD).toFloat()
-            }
-            val target = shaped * fullQuiet
-            height[b] = max(target, height[b] - fall)
-        }
-    }
-
-    /** Every bar is exactly COLUMNS_PER_BAR columns wide. */
-    override fun writeColumns(top: FloatArray, bottom: FloatArray) {
-        val perBar = Spectrum.COLUMNS_PER_BAR
-        var c = 0
-        for (b in 0 until bars) {
-            val h = max(1f, height[b])
-            val nh = -h
-            val end = c + perBar
-            while (c < end) {
-                top[c] = h
-                bottom[c] = nh
-                c++
-            }
-        }
-    }
-}
-
-/**
- * Per-column top/bottom half-heights plus the state machine from waveform.bc:
- * live passthrough, fade-out on silence (x0.95 per frame, 100 frames, floor 2),
- * procedural idle ribbon, and a 15-frame crossfade back to live audio.
- */
-class RibbonState {
-    val top = FloatArray(Spectrum.COLUMNS)
-    val bottom = FloatArray(Spectrum.COLUMNS)
-    private val idleTop = FloatArray(Spectrum.COLUMNS)
-    private val idleBottom = FloatArray(Spectrum.COLUMNS)
-    private val amp = IntArray(4)
-    private val pos = IntArray(4)
-    private var fadeOut = 0
-    private var fadeIn = 0
-    private var lastWave = 0
-
-    /** True while crossfading from the idle wave back to live audio (15 steps at 60 Hz). */
-    val isFadingIn: Boolean get() = fadeIn > 0 && fadeOut == 0
-
-    /** One simulation step (the original's root() frame). */
-    fun step(idle: Boolean, waveCounter: Int) {
-        if (idle) {
-            if (fadeOut > 0) {
-                for (i in 0 until Spectrum.COLUMNS) {
-                    val v = max(abs(top[i]) * 0.95f, 2f)
-                    top[i] = v
-                    bottom[i] = -v
-                }
-                fadeOut--
-                if (fadeOut == 0) amp.fill(0)
-            } else {
-                makeIdleWave(top, bottom)
-            }
-            fadeIn = Spectrum.FADE_IN_FRAMES
-        } else if (fadeIn > 0 && fadeOut == 0) {
-            makeIdleWave(idleTop, idleBottom)
-            if (lastWave != waveCounter) {
-                lastWave = waveCounter
-                val n = fadeIn.toFloat()
-                val m = (Spectrum.FADE_IN_FRAMES - fadeIn).toFloat()
-                for (i in 0 until Spectrum.COLUMNS) {
-                    val live = abs(top[i]) * m
-                    top[i] = (idleTop[i] * n + live) / Spectrum.FADE_IN_FRAMES
-                    bottom[i] = (idleBottom[i] * n - live) / Spectrum.FADE_IN_FRAMES
-                }
-            }
-            fadeIn--
-            if (fadeIn == 0) fadeOut = Spectrum.FADE_OUT_FRAMES
-        } else {
-            fadeOut = Spectrum.FADE_OUT_FRAMES
-        }
-    }
+    // Adaptive gain reference (tracks recent loudest bars smoothly so quiet and loud tracks both look great).
+    private var agcRef = 0.25f
+    /** Blend from live music (0) -> Modern calm idle (1). Always starts in Modern calm idle. */
+    private var modernIdleRamp = 1f
+    /** Blend from Modern calm idle (0) -> Legacy squiggly ribbon (1) after the 3.5 s delay. */
+    private var legacyRamp = 0f
+    private var quietSec = 0f
+    private var idlePhase = 0.0
+    private var legacyTick = 95.0
+    private var hasSignal = false
 
     /**
-     * Advances [steps] 60 Hz simulation steps in one frame. While idle, skipped intermediate wave frames only
-     * advance phase counters instead of computing throwaway sine waves; fade-out collapses into a single pass.
+     * Resets the wallpaper back to the beginning (Modern calm idle) whenever the user returns
+     * to the home screen from another app or the app drawer.
      */
-    fun stepBatch(steps: Int, idle: Boolean, waveCounter: Int) {
-        if (steps <= 0) return
-        if (steps == 1 || !idle || (fadeIn > 0 && fadeOut == 0)) {
-            repeat(steps) { step(idle, waveCounter) }
+    fun resetToModernIdle() {
+        hasSignal = false
+        quietSec = 0f
+        modernIdleRamp = 1f
+        legacyRamp = 0f
+        targetBars.fill(0f)
+        liveBars.fill(0f)
+        livePeaks.fill(0f)
+        peakHoldSec.fill(0f)
+        centers.fill(0f)
+    }
+
+    fun setConfig(newConfig: SpectrumConfig) {
+        val c = newConfig.normalized()
+        if (c == config) return
+        val barsChanged = c.barCount != config.barCount
+        config = c
+        if (barsChanged) {
+            tableBarCount = -1
+            targetBars.fill(0f)
+            liveBars.fill(0f)
+            idleBars.fill(0f)
+            centers.fill(0f)
+            livePeaks.fill(0f)
+            peakHoldSec.fill(0f)
+        } else if (tableBarCount > 0) {
+            rebuildWeights()
+        }
+    }
+
+    /** Ingests 16-bit mono float PCM samples (`-1..1`) from [PlaybackCaptureHub]. */
+    fun onPcm16(pcm: FloatArray, sampleRateHz: Int) {
+        fft.computeMagSq(pcm, magSq)
+        ingestMagSq(
+            bins = Spectrum.FFT_BINS,
+            sampleRateHz = sampleRateHz,
+            gateMag2 = Spectrum.GATE_MAG2_PCM,
+            rawFloor = Spectrum.RAW_FLOOR_PCM,
+        )
+    }
+
+    /** Ingests 8-bit FFT bytes from Android `Visualizer.getFft()`. */
+    fun onVisualizerFft(fftBytes: ByteArray, size: Int = fftBytes.size, sampleRateHz: Int = 44100) {
+        val bins = min(size / 2, Spectrum.FFT_BINS)
+        if (bins <= 2) {
+            onSilence()
             return
         }
-        if (fadeOut > 0) {
-            val fadeSteps = min(steps, fadeOut)
-            val factor = Math.pow(0.95, fadeSteps.toDouble()).toFloat()
-            for (i in 0 until Spectrum.COLUMNS) {
-                val v = max(abs(top[i]) * factor, 2f)
-                top[i] = v
-                bottom[i] = -v
-            }
-            fadeOut -= fadeSteps
-            if (fadeOut == 0) amp.fill(0)
-            val idleSteps = steps - fadeSteps
-            if (idleSteps > 0) {
-                if (idleSteps > 1) advanceWaveCounters(idleSteps - 1)
-                makeIdleWave(top, bottom)
-            }
-        } else {
-            advanceWaveCounters(steps - 1)
-            makeIdleWave(top, bottom)
+        magSq[0] = 0f
+        for (i in 1 until bins) {
+            val re = fftBytes[i * 2].toFloat()
+            val im = fftBytes[i * 2 + 1].toFloat()
+            magSq[i] = re * re + im * im
         }
-        fadeIn = Spectrum.FADE_IN_FRAMES
+        ingestMagSq(
+            bins = bins,
+            sampleRateHz = sampleRateHz,
+            gateMag2 = Spectrum.GATE_MAG2_BYTE,
+            rawFloor = Spectrum.RAW_FLOOR_BYTE,
+        )
     }
 
-    private fun advanceWaveCounters(n: Int) {
-        pos[0] += n; amp[0] += n
-        pos[1] -= n; amp[1] += n
-        pos[2] += n; amp[2] += n
-        pos[3] += n; amp[3] += n
+    /** Marks current audio as silent so the visualizer glides smoothly into its idle horizon wave. */
+    fun onSilence() {
+        hasSignal = false
+        targetBars.fill(0f)
+    }
+
+    private fun ingestMagSq(bins: Int, sampleRateHz: Int, gateMag2: Float, rawFloor: Float) {
+        ensureTable(config.barCount, bins, sampleRateHz)
+        val count = config.barCount
+
+        var maxRaw = 0f
+        for (i in 1 until bins) {
+            val m = magSq[i]
+            if (m > maxRaw) maxRaw = m
+        }
+
+        if (maxRaw < gateMag2) {
+            onSilence()
+            return
+        }
+        hasSignal = true
+
+        // Raw-floor scaling prevents near-silence quantization noise from being blown up by AGC.
+        val floorScale = min(1f, sqrt(maxRaw / rawFloor))
+        var framePeak = 0f
+
+        for (b in 0 until count) {
+            val lo = barLoBin[b]
+            val hi = barHiBin[b]
+            var acc = 0f
+            var peak = 0f
+            var n = 0
+            for (k in lo..hi) {
+                val m = magSq[k]
+                if (m >= gateMag2) {
+                    val v = sqrt(m)
+                    acc += v
+                    if (v > peak) peak = v
+                }
+                n++
+            }
+            // Blend mean and peak (60/40) for crisp transients without jittery single-bin spikes.
+            val mean = if (n > 0) acc / n else 0f
+            val raw = (0.6f * peak + 0.4f * mean) * barWeight[b]
+            tempSmooth[b] = raw
+            if (raw > framePeak) framePeak = raw
+        }
+
+        // Smooth adaptive gain: fast rise on sudden loudness, gentle decay on quiet passages.
+        if (framePeak > agcRef) {
+            agcRef = agcRef * 0.65f + framePeak * 0.35f
+        } else {
+            agcRef = max(agcRef * 0.992f, 1e-4f)
+        }
+
+        val invRef = 1f / max(agcRef, 1e-4f)
+        val heightScale = config.heightPct / 100f
+        for (b in 0 until count) {
+            // Soft perceptual compression (x^0.82) keeps bars readable and clean across dynamic ranges.
+            val norm = (tempSmooth[b] * invRef).coerceIn(0f, 1.4f)
+            val shaped = norm.pow(0.82f) * floorScale * heightScale
+            targetBars[b] = shaped.coerceIn(0f, 1f)
+        }
     }
 
     /**
-     * Procedural idle ribbon using Double angle-addition recurrence: 4 sin + 4 cos per frame instead of
-     * 4,096 sin calls, matching Float sin() within ~1e-5 across all 1,024 columns.
+     * Advances animation physics by [dtSec] seconds (clamped to `0.001..0.1` for stability).
+     * Frame-rate independent across 30/60/90/120 Hz displays.
      */
-    private fun makeIdleWave(t: FloatArray, b: FloatArray) {
-        val a1 = 120.0 * sin(amp[0] * 0.007)
-        val a2 = 80.0 * sin(amp[1] * 0.023)
-        val a3 = 40.0 * sin(amp[2] * 0.011)
-        val a4 = 20.0 * sin(amp[3] * 0.031)
-        val p0 = pos[0] * W0; var s0 = sin(p0); var c0 = cos(p0)
-        val p1 = pos[1] * W1; var s1 = sin(p1); var c1 = cos(p1)
-        val p2 = pos[2] * W2; var s2 = sin(p2); var c2 = cos(p2)
-        val p3 = pos[3] * W3; var s3 = sin(p3); var c3 = cos(p3)
-        for (i in 0 until Spectrum.COLUMNS) {
-            var thick = abs(a1 * s0 + a2 * s1).toFloat()
-            if (thick < 2f) thick = 2f
-            val center = (a3 * s2 + a4 * s3).toFloat()
-            t[i] = center + thick
-            b[i] = center - thick
+    fun step(dtSec: Float) {
+        val dt = dtSec.coerceIn(0.001f, 0.1f)
+        val count = config.barCount
 
-            val ns0 = s0 * COS_W0 + c0 * SIN_W0; c0 = c0 * COS_W0 - s0 * SIN_W0; s0 = ns0
-            val ns1 = s1 * COS_W1 + c1 * SIN_W1; c1 = c1 * COS_W1 - s1 * SIN_W1; s1 = ns1
-            val ns2 = s2 * COS_W2 + c2 * SIN_W2; c2 = c2 * COS_W2 - s2 * SIN_W2; s2 = ns2
-            val ns3 = s3 * COS_W3 + c3 * SIN_W3; c3 = c3 * COS_W3 - s3 * SIN_W3; s3 = ns3
+        // Attack is snappy (~18 ms); decay time scales cleanly with smoothnessPct (60 ms .. 320 ms).
+        val attackAlpha = 1f - exp(-dt / 0.018f)
+        val decayTau = 0.06f + (config.smoothnessPct / 100f) * 0.26f
+        val decayAlpha = 1f - exp(-dt / decayTau)
+
+        // Update live bars + peak-hold caps.
+        var sumEnergy = 0f
+        for (b in 0 until count) {
+            val target = targetBars[b]
+            val cur = liveBars[b]
+            val next = if (target > cur) {
+                cur + (target - cur) * attackAlpha
+            } else {
+                cur + (target - cur) * decayAlpha
+            }
+            liveBars[b] = if (next < 0.001f) 0f else next
+            sumEnergy += liveBars[b]
+
+            // Peak-hold: snaps up immediately, holds for 160 ms, then glides down smoothly.
+            if (liveBars[b] >= livePeaks[b]) {
+                livePeaks[b] = liveBars[b]
+                peakHoldSec[b] = 0.16f
+            } else if (peakHoldSec[b] > 0f) {
+                peakHoldSec[b] -= dt
+            } else {
+                livePeaks[b] = max(liveBars[b], livePeaks[b] - dt * 0.72f)
+            }
         }
-        pos[0]++; amp[0]++
-        pos[1]--; amp[1]++
-        pos[2]++; amp[2]++
-        pos[3]++; amp[3]++
+
+        val liveEnergy = if (count > 0) (sumEnergy / count).coerceIn(0f, 1f) else 0f
+
+        // Smooth, intentional idle transitions:
+        // 1. When music stops (or on fresh visibility), settle into the Modern calm idle (~0.9 s).
+        // 2. In Legacy mode, hold calmly in Modern idle for 3.5 s, then slowly and intentionally
+        //    morph over 5.0 s into the smooth squiggly ribbon.
+        if (hasSignal) {
+            quietSec = 0f
+            modernIdleRamp = max(0f, modernIdleRamp - dt / 0.30f)
+            legacyRamp = max(0f, legacyRamp - dt / 0.45f)
+        } else {
+            quietSec += dt
+            modernIdleRamp = min(1f, modernIdleRamp + dt / 0.90f)
+            if (config.idleStyle == IdleStyle.LEGACY) {
+                if (quietSec >= 3.5f) {
+                    if (legacyRamp == 0f) {
+                        legacyTick = 95.0
+                    }
+                    legacyRamp = min(1f, legacyRamp + dt / 5.0f)
+                } else {
+                    legacyRamp = max(0f, legacyRamp - dt / 0.45f)
+                }
+            } else {
+                legacyRamp = max(0f, legacyRamp - dt / 0.70f)
+            }
+        }
+
+        val idleWeight = smoothstep01(modernIdleRamp)
+        val liveWeight = 1f - idleWeight
+        isIdle = !hasSignal && modernIdleRamp >= 0.99f &&
+            (config.idleStyle == IdleStyle.MODERN || legacyRamp >= 0.99f)
+
+        // Advance both Modern calm idle motion and Legacy 60 Hz squiggly phase smoothly.
+        idlePhase += dt * 1.15
+        if (legacyRamp > 0f) {
+            legacyTick += dt * 60.0
+        }
+        val idleAttack = 1f - exp(-dt / 0.08f)
+        val idleDecay = 1f - exp(-dt / 0.26f)
+        val swell = 0.72f + 0.28f * sin(idlePhase * 0.43).toFloat()
+
+        val heightScale = config.heightPct / 100f
+        val isWaveStyle = config.style == SpectrumStyle.WAVEFORM
+
+        // Always compute Modern calm idle motion so both Modern mode and Legacy's pre-delay period
+        // show smooth, organic movement instead of a flat straight line.
+        for (b in 0 until count) {
+            val u = if (count > 1) b.toFloat() / (count - 1) else 0.5f
+            val env = 0.38f + 0.62f * sin(u * PI).toFloat().pow(0.6f)
+            val lowLobe = max(0f, sin(u * 9.5 - idlePhase * 1.25 + 0.4).toFloat()).pow(1.4f)
+            val midLobe = max(0f, sin(u * 21.0 + idlePhase * 1.75).toFloat()).pow(1.6f)
+            val hiLobe = max(0f, sin(u * 38.0 - idlePhase * 2.35 + 1.7).toFloat()).pow(1.7f)
+            val barRipple = 0.55f + 0.45f * sin(b * 2.37 + idlePhase * 1.05).toFloat()
+            val idleTarget = (0.032f + (0.125f * lowLobe + 0.095f * midLobe + 0.07f * hiLobe * barRipple) * env * swell) * heightScale
+
+            val curIdle = idleBars[b]
+            val idleAlpha = if (idleTarget > curIdle) idleAttack else idleDecay
+            val idleH = curIdle + (idleTarget - curIdle) * idleAlpha
+            idleBars[b] = idleH
+            centers[b] = 0f
+
+            val blended = liveBars[b] * liveWeight + idleH * idleWeight
+            tempSmooth[b] = blended.coerceIn(0f, 1f)
+
+            val peakBlended = if (config.showPeaks && liveWeight > 0.05f) {
+                (livePeaks[b] * liveWeight + idleH * idleWeight).coerceIn(0f, 1f)
+            } else {
+                tempSmooth[b]
+            }
+            peaks[b] = max(peakBlended, tempSmooth[b])
+        }
+
+        // Light spatial smoothing for Waveform mode so the curve looks silky and geometric.
+        if (isWaveStyle && count >= 3) {
+            bars[0] = tempSmooth[0] * 0.82f + tempSmooth[1] * 0.18f
+            for (b in 1 until count - 1) {
+                bars[b] = tempSmooth[b - 1] * 0.16f + tempSmooth[b] * 0.68f + tempSmooth[b + 1] * 0.16f
+            }
+            bars[count - 1] = tempSmooth[count - 2] * 0.18f + tempSmooth[count - 1] * 0.82f
+        } else {
+            System.arraycopy(tempSmooth, 0, bars, 0, count)
+        }
+
+        val targetEnergy = liveEnergy * liveWeight + 0.12f * idleWeight
+        energy += (targetEnergy - energy) * (1f - exp(-dt / 0.12f))
     }
 
-    private companion object {
-        const val W0 = 0.013; val COS_W0 = cos(W0); val SIN_W0 = sin(W0)
-        const val W1 = 0.029; val COS_W1 = cos(W1); val SIN_W1 = sin(W1)
-        const val W2 = 0.005; val COS_W2 = cos(W2); val SIN_W2 = sin(W2)
-        const val W3 = 0.017; val COS_W3 = cos(W3); val SIN_W3 = sin(W3)
+    private fun smoothstep01(x: Float): Float {
+        val t = x.coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+
+    private fun ensureTable(count: Int, bins: Int, sampleRateHz: Int) {
+        if (count == tableBarCount && bins == tableBins && sampleRateHz == tableRate) return
+        tableBarCount = count
+        tableBins = bins
+        tableRate = sampleRateHz
+
+        val nyquist = max(sampleRateHz * 0.5f, 8000f)
+        val fHi = min(Spectrum.F_HI, nyquist * 0.92f)
+        val warp = Spectrum.WARP_HZ
+        val logLo = ln(Spectrum.F_LO + warp)
+        val logHi = ln(fHi + warp)
+        val binHz = nyquist / bins
+
+        for (b in 0 until count) {
+            val t0 = b.toFloat() / count
+            val t1 = (b + 1).toFloat() / count
+            val f0 = exp(logLo + (logHi - logLo) * t0) - warp
+            val f1 = exp(logLo + (logHi - logLo) * t1) - warp
+            val lo = (f0 / binHz).toInt().coerceIn(1, bins - 1)
+            val hi = max(lo, (f1 / binHz).toInt().coerceIn(1, bins - 1))
+            barLoBin[b] = lo
+            barHiBin[b] = hi
+            barCenterHz[b] = sqrt(max(1f, f0 * f1))
+        }
+        rebuildWeights()
+    }
+
+    private fun rebuildWeights() {
+        val count = tableBarCount
+        if (count <= 0) return
+        val bassGain = config.bassPct / 100f
+        val vocalGain = config.vocalPct / 100f
+        val trebleGain = config.treblePct / 100f
+
+        for (b in 0 until count) {
+            val f = barCenterHz[b]
+            // Pink-noise tilt compensation (+3 dB/octave around 1 kHz) so highs aren't drowned by bass.
+            val octaves = ln(f / Spectrum.TILT_PIVOT_HZ) / ln(2f)
+            val tilt = 10f.pow((octaves * Spectrum.TILT_DB_PER_OCTAVE) / 20f)
+
+            val zone = when {
+                f <= Spectrum.BASS_END_HZ -> bassGain
+                f < Spectrum.VOCAL_START_HZ -> {
+                    val t = (f - Spectrum.BASS_END_HZ) / (Spectrum.VOCAL_START_HZ - Spectrum.BASS_END_HZ)
+                    bassGain + (vocalGain - bassGain) * t
+                }
+                f <= Spectrum.VOCAL_END_HZ -> vocalGain
+                f < Spectrum.TREBLE_START_HZ -> {
+                    val t = (f - Spectrum.VOCAL_END_HZ) / (Spectrum.TREBLE_START_HZ - Spectrum.VOCAL_END_HZ)
+                    vocalGain + (trebleGain - vocalGain) * t
+                }
+                else -> trebleGain
+            }
+            barWeight[b] = tilt * zone
+        }
     }
 }
 
 object Transform {
-    /** Launcher scroll offset (0..1) to ribbon rotation in degrees: four turns across the range. */
-    fun yRotationFor(xOffset: Float): Float = 4f * xOffset * 360f
-
-    /** Size pulse from the original script: 1x at 0/180 degrees, 3x at 90/270 degrees. */
-    fun pulse(rotationDeg: Float): Float =
-        abs(sin(Math.toRadians(rotationDeg.toDouble()).toFloat())) * 2f + 1f
-
     /**
-     * Column-major 4x4 matrix mapping (columnX, halfHeight) to NDC.
-     * The ribbon always spans the full surface width (fix: the original assumed ~1 column per
-     * pixel and cropped the ribbon on modern densities); bar height keeps the original's
-     * proportion (UNIT_SCALE of half the narrow screen axis per height unit).
+     * Launcher scroll offset (`0..1`) to rotation in degrees:
+     * rotates a full 360° for every home-screen page swipe so every page lands with all bars
+     * in the exact same left-to-right position (bass left, vocals center, treble right).
      */
-    fun buildMatrix(out: FloatArray, w: Int, h: Int, rotationDeg: Float) {
-        val s = pulse(rotationDeg)
-        val ax = w.toFloat() / Spectrum.COLUMNS * s
-        val ay = Spectrum.UNIT_SCALE * (min(w, h) / 2f) * s
-        val rad = Math.toRadians(rotationDeg.toDouble())
-        val c = cos(rad).toFloat()
-        val sn = sin(rad).toFloat()
-        val hw = w / 2f
-        val hh = h / 2f
-        out.fill(0f)
-        out[0] = ax * c / hw
-        out[1] = ax * sn / hh
-        out[4] = -ay * sn / hw
-        out[5] = ay * c / hh
-        out[10] = 1f
-        out[15] = 1f
+    fun rotationFor(xOffset: Float, xOffsetStep: Float = 0f, enabled: Boolean = true): Float {
+        if (!enabled) return 0f
+        val x = xOffset.coerceIn(0f, 1f)
+        return if (xOffsetStep > 0.001f) {
+            (x / xOffsetStep) * 360f
+        } else {
+            4f * x * 360f
+        }
     }
+
+    /** Smooth zoom pulse during each 360° page swipe: 1x at 0°/360°, 2x at 180° mid-swipe. */
+    fun pulse(rotationDeg: Float): Float =
+        kotlin.math.abs(sin(Math.toRadians(rotationDeg.toDouble() * 0.5)).toFloat()) + 1f
 }

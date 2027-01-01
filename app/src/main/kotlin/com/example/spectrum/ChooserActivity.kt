@@ -114,7 +114,7 @@ class ChooserActivity : Activity() {
         badgeSlots[kind] = badgeSlot
         info.addView(nameRow)
         info.add(label(
-            if (spectrum) "Classic mirrored spectrum bars. Bass on the left, voices in the middle, treble on the right."
+            if (spectrum) "Minimalist geometric bars and waveform on pure OLED black. Clean, low-power, and crisp."
             else "Flowing, glowing colour trails with a mirrored glow. Pulses with the beat and follows the tempo.",
             13f, Ui.MUTED
         ), 4)

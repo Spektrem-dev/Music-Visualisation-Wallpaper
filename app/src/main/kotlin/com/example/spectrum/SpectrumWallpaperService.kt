@@ -33,7 +33,8 @@ open class SpectrumWallpaperService : WallpaperService() {
     private inner class SwitchableEngine : Engine() {
         private var spectrum: RenderThread? = null
         private var aurora: RoyalRenderThread? = null
-        private var rotation = 0f
+        private var scrollOffset = 0f
+        private var scrollOffsetStep = 0f
         private var hasSurface = false
         private var mode = Wallpapers.Kind.SPECTRUM
         private val handler = Handler(Looper.getMainLooper())
@@ -83,8 +84,9 @@ open class SpectrumWallpaperService : WallpaperService() {
             xOffset: Float, yOffset: Float, xOffsetStep: Float, yOffsetStep: Float,
             xPixelOffset: Int, yPixelOffset: Int
         ) {
-            rotation = Transform.yRotationFor(xOffset)
-            spectrum?.setRotation(rotation)
+            scrollOffset = xOffset
+            scrollOffsetStep = xOffsetStep
+            spectrum?.setScrollOffset(scrollOffset, scrollOffsetStep)
         }
 
         override fun onDestroy() {
@@ -135,7 +137,7 @@ open class SpectrumWallpaperService : WallpaperService() {
                     }
                 } else {
                     spectrum = RenderThread(applicationContext, surfaceHolder).also {
-                        it.setRotation(rotation)
+                        it.setScrollOffset(scrollOffset, scrollOffsetStep)
                         it.setVisible(isVisible)
                         it.start()
                     }

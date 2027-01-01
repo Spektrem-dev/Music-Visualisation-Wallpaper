@@ -17,13 +17,16 @@ object RoyalSettings {
      * Look: [motionPct] overall speed, [trailsPct] 0..90 trail length (50 = original), [glowPct] the blurred
      * halo, [mirrorPct] the point mirror (kaleidoscope), [brightPct] final brightness.
      * No music: [idleSpeedPct] and [idleBrightPct] are the speed and brightness while nothing plays.
-     * [fps] is 60 or 30; [quality] 0 = 35 % (very poor), 1 = 50 %, 2 = 75 % of the screen resolution.
+     * [fps] is 30, 60 (default), or 90 (opt-in, active only while music plays and Battery saver is off);
+     * [quality] 0 = 35 % (very poor), 1 = 50 %, 2 = 75 % of the screen resolution; [autoQuality] steps quality
+     * down temporarily when frames run long on a hot or busy phone, and recovers once smooth.
      * [syncMs] holds the picture back by this many milliseconds (0..400) so it lands with the sound you hear
      * (wireless earbuds delay the sound). Not part of a look, a preset or Reset.
      */
     data class Settings(
         val fps: Int = 60,
         val quality: Int = 2,
+        val autoQuality: Boolean = true,
         val bassPct: Int = 100,
         val midPct: Int = 100,
         val trebPct: Int = 100,
@@ -46,9 +49,14 @@ object RoyalSettings {
             trailsPct, glowPct, mirrorPct, brightPct, idleSpeedPct, idleBrightPct
         )
 
-        /** Same look values as [other], keeping this one's frame rate, quality, sync delay, and instrument effects. */
-        fun withLookOf(other: Settings) = other.copy(fps = fps, quality = quality, syncMs = syncMs, effectMap = effectMap)
+        /** Same look values as [other], keeping this one's frame rate, quality, auto-quality, sync delay, and instrument effects. */
+        fun withLookOf(other: Settings) = other.copy(
+            fps = fps, quality = quality, autoQuality = autoQuality, syncMs = syncMs, effectMap = effectMap
+        )
     }
+
+    /** Clamps any saved frame-rate value to the supported set (30, 60, 90). */
+    fun normalizeFps(v: Int): Int = when (v) { 30 -> 30; 90 -> 90; else -> 60 }
 
     /** Fraction of the screen resolution the wallpaper surface is rendered at (the system scales it up). */
     fun scaleFor(quality: Int): Float = when (quality) { 0 -> 0.35f; 1 -> 0.5f; else -> 0.75f }
@@ -67,8 +75,9 @@ object RoyalSettings {
         }
         val d = Settings()
         return Settings(
-            fps = if (p.getInt("fps", d.fps) == 30) 30 else 60,
+            fps = normalizeFps(p.getInt("fps", d.fps)),
             quality = p.getInt("quality", d.quality).coerceIn(0, 2),
+            autoQuality = p.getBoolean("auto_quality", d.autoQuality),
             bassPct = p.getInt("bass", d.bassPct).coerceIn(0, 300),
             midPct = p.getInt("mid", d.midPct).coerceIn(0, 300),
             trebPct = p.getInt("treb", d.trebPct).coerceIn(0, 300),
@@ -89,7 +98,8 @@ object RoyalSettings {
 
     fun write(context: Context, s: Settings) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
-            .putInt("fps", s.fps).putInt("quality", s.quality)
+            .putInt("fps", normalizeFps(s.fps)).putInt("quality", s.quality)
+            .putBoolean("auto_quality", s.autoQuality)
             .putInt("bass", s.bassPct).putInt("mid", s.midPct).putInt("treb", s.trebPct)
             .putInt("punch", s.punchPct).putInt("wave_speed", s.waveSpeedPct).putInt("loud", s.loudPct)
             .putInt("motion", s.motionPct).putInt("trails", s.trailsPct)

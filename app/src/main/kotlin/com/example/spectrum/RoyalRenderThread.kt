@@ -1,14 +1,18 @@
 package com.example.spectrum
 
 import android.content.Context
+import android.hardware.display.DisplayManager
 import android.media.AudioManager
 import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.EGLContext
 import android.opengl.EGLDisplay
 import android.opengl.EGLSurface
+import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.Display
+import android.view.Surface
 import android.view.SurfaceHolder
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
@@ -19,7 +23,10 @@ import kotlin.math.exp
  * Render thread of the Aurora wallpaper. Same pattern as [RenderThread]: one thread owns
  * EGL, GL resources and audio capture, and sleeps (no GL, no audio) while the wallpaper is hidden.
  *
- *  - 60 fps by default (30 from the settings, in Android's Battery saver, and while nothing plays).
+ *  - 60 fps by default; opt-in 90 fps runs only while music plays, Battery saver is off, and the display
+ *    supports >= 85 Hz. Quiet/idle and Android Battery saver always run at 30 fps.
+ *  - Optional automatic quality scaling ([QualityGovernor]) steps offscreen resolution down when frames
+ *    run consistently over budget or the device is thermally throttled, and recovers once smooth.
  *  - While nothing plays the picture drifts slowly and dims (see [RoyalSettings.Settings.idleSpeedPct]). The longer
  *    it is quiet the less work is done ([RestGovernor]): after 30 s audio capture is released (keeping 30 fps so
  *    animation stays smooth), after 5 min no drawing at all, until Android says music plays again.
@@ -94,18 +101,24 @@ class RoyalRenderThread(
         val floatWave = FloatArray(MilkAudio.FFT_SIZE)
         java.util.Arrays.fill(wave, 0x80.toByte())
         val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val displayMgr = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
 
         var settings = RoyalSettings.read(context)
-        renderer.internalScale = RoyalSettings.scaleFor(settings.quality)
+        val qualityGov = QualityGovernor(settings.quality)
+        var effectiveQuality = settings.quality
+        renderer.internalScale = RoyalSettings.scaleFor(effectiveQuality)
         effectMap = EffectMap.parse(settings.effectMap)
         reduceMotion = isReduceMotion()
         var saver = false
+        var thermalThrottled = false
+        var displayHz = displayRefreshHz(displayMgr)
         var settingsNs = 0L
         var wasVisible = false
         var lastNs = System.nanoTime()
         var activity = 0.0         // 0 = nothing playing, 1 = music, smoothed
         var simTime = 0.0
         var fps = 60
+        var lastSurfaceFps = 0
         var frameNs = 1_000_000_000L / fps
         var firstFrameLogged = false
 
@@ -126,6 +139,10 @@ class RoyalRenderThread(
                 wasVisible = true
                 lastNs = System.nanoTime()
                 tempo.reset(); tempoSmoother.reset(); gov.wake(); delay.clear()
+                qualityGov.reset(settings.quality, fps)
+                effectiveQuality = qualityGov.effectiveQuality
+                renderer.internalScale = RoyalSettings.scaleFor(effectiveQuality)
+                lastSurfaceFps = 0
             }
 
             val frameStart = System.nanoTime()
@@ -133,18 +150,18 @@ class RoyalRenderThread(
             val dt = ((frameStart - lastNs) / 1e9).coerceIn(0.0, 0.1)
             lastNs = frameStart
 
-            // settings and battery saver, picked up twice a second
+            // settings, battery saver, thermal status, and display refresh rate, picked up twice a second
             if (frameStart - settingsNs > 500_000_000L) {
                 settingsNs = frameStart
                 settings = RoyalSettings.read(context)
                 effectMap = EffectMap.parse(settings.effectMap)
                 reduceMotion = isReduceMotion()
                 saver = power?.isPowerSaveMode == true
+                thermalThrottled = isThermalThrottled(power)
+                displayHz = displayRefreshHz(displayMgr)
                 renderer.trailSub = 0.5f - 0.002f * settings.trailsPct
                 renderer.glow = settings.glowPct / 100f
                 renderer.mirror = settings.mirrorPct / 100f
-                // always scale offscreen passes inside the renderer (WallpaperService rejects setFixedSize)
-                renderer.internalScale = RoyalSettings.scaleFor(settings.quality)
             }
 
             // power: the longer nothing plays, the less work is done (see RestGovernor)
@@ -167,10 +184,47 @@ class RoyalRenderThread(
                 continue
             }
 
-            // frame rate: chosen rate, 30 in Battery saver and while idle/resting (never 15 fps, which stutters
-            // and breaks the wave curve geometry; audio capture is still released after 30 s by RestGovernor).
-            fps = if (saver || activity < 0.05) 30 else settings.fps
+            // frame rate: opt-in 90 fps runs only while music plays, Battery saver is off, and screen supports >= 85 Hz.
+            // Quiet/idle and Battery saver always stay at 30 fps (never 15 fps, which stutters and folds wave curves).
+            val activeTargetFps = when {
+                settings.fps == 90 && displayHz >= 85f -> 90
+                settings.fps == 30 -> 30
+                else -> 60
+            }
+            fps = if (saver || activity < 0.05) 30 else activeTargetFps
             frameNs = 1_000_000_000L / fps
+            if (fps != lastSurfaceFps) {
+                lastSurfaceFps = fps
+                applySurfaceFrameRate(fps)
+            }
+
+            // automatic quality scaling under load (paused during quiet/idle so 30 <-> 60/90 transitions don't bias EMA)
+            val nextQuality = if (!settings.autoQuality || activity >= 0.05) {
+                qualityGov.update(
+                    enabled = settings.autoQuality,
+                    desiredQuality = settings.quality,
+                    targetFps = fps,
+                    frameMs = frameMs,
+                    dt = dt,
+                    thermalThrottled = thermalThrottled
+                )
+            } else {
+                // While idle, still honor any user change to the quality ceiling immediately.
+                if (settings.quality != qualityGov.targetQuality) {
+                    qualityGov.reset(settings.quality, fps)
+                    settings.quality
+                } else {
+                    effectiveQuality
+                }
+            }
+            if (nextQuality != effectiveQuality) {
+                effectiveQuality = nextQuality
+                renderer.internalScale = RoyalSettings.scaleFor(effectiveQuality)
+                RoyalLog.log(
+                    "quality -> $effectiveQuality (${(RoyalSettings.scaleFor(effectiveQuality) * 100).toInt()}%, " +
+                        "avg ${String.format(java.util.Locale.US, "%.1f", qualityGov.avgFrameMs)} ms @ $fps fps)"
+                )
+            }
 
             // audio: optional 16-bit AudioPlaybackCapture when enabled, otherwise default 8-bit Visualizer(0)
             var waveNew = 0f
@@ -232,10 +286,10 @@ class RoyalRenderThread(
             levels.treb = RoyalSettings.react(audio.treb, settings.trebPct)
             levels.bassAtt = RoyalSettings.react(audio.bassAtt, settings.bassPct)
 
-            // per-frame zoom flow is compensated so 30 and 60 fps flow at the same speed (clamped to avoid jumps).
+            // per-frame zoom flow is compensated so 30, 60, and 90 fps flow at the same speed (clamped to avoid jumps).
             // waveSpeed is NOT multiplied by fpsComp: w.xs/w.ys integrate across 512 vertices inside ONE frame,
             // so scaling waveSpeed up at lower fps causes adjacent vertices to jump > pi rad and fold into hatched diamonds.
-            val fpsComp = (60.0 / fps).coerceIn(1.0, 2.0)
+            val fpsComp = (60.0 / fps).coerceIn(0.5, 2.0)
             renderer.setPresetTuning(
                 punch = settings.punchPct / 100.0,
                 flow = speedFactor * tempoFactor * fpsComp,
@@ -282,6 +336,28 @@ class RoyalRenderThread(
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
     } catch (ignored: Exception) {
         false
+    }
+
+    private fun displayRefreshHz(dm: DisplayManager?): Float = try {
+        dm?.getDisplay(Display.DEFAULT_DISPLAY)?.refreshRate ?: 60f
+    } catch (ignored: Exception) {
+        60f
+    }
+
+    private fun isThermalThrottled(power: PowerManager?): Boolean = try {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            (power?.currentThermalStatus ?: PowerManager.THERMAL_STATUS_NONE) >= PowerManager.THERMAL_STATUS_SEVERE
+    } catch (ignored: Exception) {
+        false
+    }
+
+    private fun applySurfaceFrameRate(targetFps: Int) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                holder.surface.setFrameRate(targetFps.toFloat(), Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+            } catch (ignored: Throwable) {
+            }
+        }
     }
 
     private class Egl(holder: SurfaceHolder) {

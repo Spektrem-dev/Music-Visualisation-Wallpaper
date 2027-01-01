@@ -6,24 +6,27 @@
     android:background="@drawable/widget_bg"
     android:gravity="center"
     android:orientation="vertical"
-    android:padding="4dp">
+    android:padding="6dp">
 
     <TextView
         android:id="@+id/widget_title"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
+        android:letterSpacing="0.06"
         android:maxLines="1"
-        android:text="Switch to"
-        android:textColor="#B8B8C4"
-        android:textSize="11sp" />
+        android:text="SWITCH TO"
+        android:textAllCaps="true"
+        android:textColor="#9898B0"
+        android:textSize="9.5sp" />
 
     <TextView
         android:id="@+id/widget_next"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
         android:maxLines="1"
         android:text="Aurora"
-        android:textColor="#FFB04D"
+        android:textColor="#FF9F43"
         android:textSize="15sp"
         android:textStyle="bold" />
 
@@ -31,8 +34,9 @@
         android:id="@+id/widget_now"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
         android:maxLines="1"
         android:text="now: Spektrem"
-        android:textColor="#8A8A98"
-        android:textSize="10sp" />
+        android:textColor="#66667E"
+        android:textSize="9.5sp" />
 </LinearLayout>

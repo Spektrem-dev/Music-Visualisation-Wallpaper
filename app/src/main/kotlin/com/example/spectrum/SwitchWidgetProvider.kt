@@ -19,6 +19,9 @@ class SwitchWidgetProvider : AppWidgetProvider() {
     }
 
     companion object {
+        private const val COLOR_SPEKTREM = 0xFF38BDF8.toInt()
+        private const val COLOR_AURORA = 0xFFFF9F43.toInt()
+
         private fun build(context: Context): RemoteViews {
             val applied = Wallpapers.isActive(context)
             val now = ModeStore.get(context)
@@ -27,12 +30,12 @@ class SwitchWidgetProvider : AppWidgetProvider() {
             if (applied) {
                 views.setTextViewText(R.id.widget_title, "Switch to")
                 views.setTextViewText(R.id.widget_next, next.label)
-                views.setTextColor(R.id.widget_next, if (next == Wallpapers.Kind.SPECTRUM) Ui.SPECTRUM else Ui.ROYAL)
+                views.setTextColor(R.id.widget_next, if (next == Wallpapers.Kind.SPECTRUM) COLOR_SPEKTREM else COLOR_AURORA)
                 views.setTextViewText(R.id.widget_now, "now: " + now.label)
             } else {
                 views.setTextViewText(R.id.widget_title, "Set wallpaper")
                 views.setTextViewText(R.id.widget_next, now.label)
-                views.setTextColor(R.id.widget_next, if (now == Wallpapers.Kind.SPECTRUM) Ui.SPECTRUM else Ui.ROYAL)
+                views.setTextColor(R.id.widget_next, if (now == Wallpapers.Kind.SPECTRUM) COLOR_SPEKTREM else COLOR_AURORA)
                 views.setTextViewText(R.id.widget_now, "tap to apply")
             }
             val intent = Intent(context, SetupActivity::class.java)

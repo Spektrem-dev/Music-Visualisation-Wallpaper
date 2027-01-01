@@ -46,10 +46,11 @@
                 android:resource="@xml/aurora_wallpaper" />
         </service>
 
-        <!-- Launcher entry: the two looks (Spektrem, Aurora), settings, help -->
+        <!-- Launcher entry: unified Prism Neon Compose UI -->
         <activity
             android:name=".ChooserActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:label="@string/app_name">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

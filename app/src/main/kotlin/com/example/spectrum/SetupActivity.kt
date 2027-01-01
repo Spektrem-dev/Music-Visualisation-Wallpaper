@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.widget.Toast
+import com.example.spectrum.aurora.gl.AuroraDiagnostics
 
 /**
  * No screen of its own. Used by the home-screen widget, the icon shortcuts and the buttons of [ChooserActivity].
@@ -21,8 +22,8 @@ class SetupActivity : Activity() {
             "toggle" -> ModeStore.get(this).other()
             else -> Wallpapers.Kind.fromKey(t) ?: Wallpapers.Kind.SPECTRUM
         }
-        RoyalLog.init(this)
-        if (kind == Wallpapers.Kind.AURORA) RoyalLog.clearCrash()   // an explicit choice tries Aurora again
+        AuroraDiagnostics.init(this)
+        if (kind == Wallpapers.Kind.AURORA) AuroraDiagnostics.clearCrashPending()
         ModeStore.set(this, kind)
         if (Wallpapers.isActive(this)) {
             SwitchWidgetProvider.refresh(this)

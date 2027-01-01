@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.media.audiofx.Visualizer
 import android.os.SystemClock
+import com.example.spectrum.aurora.model.AURORA_FFT_SIZE
 
 /**
  * Time-domain (waveform) capture of the output mix via Visualizer(0), 1024 samples when the device
@@ -41,7 +42,7 @@ class WaveCapture(private val context: Context) {
         return try {
             val v = Visualizer(0)
             val range = Visualizer.getCaptureSizeRange()
-            val size = MilkAudio.FFT_SIZE.coerceIn(range[0], range[1])
+            val size = AURORA_FFT_SIZE.coerceIn(range[0], range[1])
             v.setEnabled(false)
             v.setCaptureSize(size)
             // Keep SCALING_MODE_NORMALIZED (Android default): SCALING_MODE_AS_PLAYED attenuates the 8-bit

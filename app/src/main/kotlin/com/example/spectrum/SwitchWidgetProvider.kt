@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.widget.RemoteViews
+import com.example.spectrum.aurora.gl.AuroraDiagnostics
 
 /**
  * 1x1 home-screen widget. It says which mode a tap switches to ("Switch to / Aurora") and, with the wallpaper
@@ -56,7 +57,7 @@ class SwitchWidgetProvider : AppWidgetProvider() {
                 val ids = manager.getAppWidgetIds(ComponentName(app, SwitchWidgetProvider::class.java))
                 if (ids.isNotEmpty()) for (id in ids) manager.updateAppWidget(id, build(app))
             } catch (e: Exception) {
-                RoyalLog.error("widget refresh failed", e)
+                AuroraDiagnostics.error("widget refresh failed", e)
             }
         }
     }

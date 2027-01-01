@@ -1,5 +1,7 @@
 package com.example.spectrum
 
+import com.example.spectrum.aurora.model.AURORA_FFT_SIZE
+
 /**
  * Holds back the captured waveform by a set time so the picture lands with the sound you hear. The capture taps the
  * sound before it leaves the phone: the speaker or earbuds play it a little later (wireless earbuds 100 to 300 ms),
@@ -8,7 +10,7 @@ package com.example.spectrum
  * Every frame [push] the newest waveform with its time; [get] returns the newest waveform that is at least the
  * delay old (or the oldest one stored if nothing is that old yet, for example right after a start).
  */
-class WaveDelay(private val capacity: Int = 96, private val size: Int = MilkAudio.FFT_SIZE) {
+class WaveDelay(private val capacity: Int = 96, private val size: Int = AURORA_FFT_SIZE) {
     private val data = Array(capacity) { ByteArray(size) }
     private val times = LongArray(capacity)
     private var head = 0

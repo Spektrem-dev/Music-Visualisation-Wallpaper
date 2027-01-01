@@ -187,7 +187,7 @@ class PlaybackCaptureService : Service() {
                 }
             }, "PlaybackCaptureReader").also { it.start() }
         } catch (t: Throwable) {
-            RoyalLog.error("PlaybackCaptureService failed to start", t)
+            com.example.spectrum.aurora.gl.AuroraDiagnostics.error("PlaybackCaptureService failed to start", t)
             stopCapture("playback capture failed: ${t.javaClass.simpleName}")
             stopSelf()
         }

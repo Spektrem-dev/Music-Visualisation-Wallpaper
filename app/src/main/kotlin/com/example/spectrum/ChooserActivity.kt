@@ -11,6 +11,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.example.spectrum.aurora.gl.AuroraDiagnostics
 import com.example.spectrum.ui.PrismApp
 import com.example.spectrum.ui.components.PrismTab
 
@@ -29,7 +30,7 @@ class ChooserActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
         super.onCreate(savedInstanceState)
-        RoyalLog.init(this)
+        AuroraDiagnostics.init(this)
         applyRoute(intent)
 
         setContent {

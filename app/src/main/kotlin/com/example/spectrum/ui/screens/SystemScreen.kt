@@ -50,6 +50,7 @@ import com.example.spectrum.Spectrum
 import com.example.spectrum.aurora.gl.AuroraDiagnostics
 import com.example.spectrum.aurora.model.AuroraConfig
 import com.example.spectrum.aurora.model.AuroraPatch
+import com.example.spectrum.shizuku.ShizukuAudioClient
 import com.example.spectrum.ui.components.PrismCard
 import com.example.spectrum.ui.components.PrismNeonButton
 import com.example.spectrum.ui.components.PrismSecondaryButton
@@ -221,6 +222,8 @@ fun SystemScreen(
         }
 
         item(key = "sys_16bit", contentType = "card") {
+            val shizukuRunning = ShizukuAudioClient.isShizukuRunning()
+            val shizukuActive = ShizukuAudioClient.shizukuActive
             PrismSectionHeader("16-Bit High-Resolution Capture")
             PrismCard(highlightColor = if (is16BitActive) PrismColors.LabMint else null) {
                 Text(
@@ -230,25 +233,54 @@ fun SystemScreen(
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "Optional Android 10+ AudioPlaybackCapture bypasses 8-bit Visualizer quantization for ultra-clean sub-bass and treble dynamics.",
+                    text = "Shizuku: ${ShizukuAudioClient.availabilityLabel()}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (shizukuActive || shizukuRunning) PrismColors.LabMint else PrismColors.TextSecondary
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Shizuku uses AudioPolicy loopback (no screen-recording prompt or notification). MediaProjection remains available as fallback.",
                     style = MaterialTheme.typography.bodySmall
                 )
                 Spacer(Modifier.height(12.dp))
-                PrismSecondaryButton(
-                    text = if (is16BitActive) "Stop 16-Bit Capture" else "Enable 16-Bit Capture",
-                    icon = Icons.Rounded.HighQuality,
-                    tint = if (is16BitActive) PrismColors.LabMint else PrismColors.TextPrimary,
-                    borderColor = if (is16BitActive) PrismColors.LabMint.copy(alpha = 0.5f) else PrismColors.BorderStrong,
-                    onClick = {
-                        if (PlaybackCaptureHub.active) {
-                            PlaybackCaptureService.stop(context)
+                if (is16BitActive || shizukuActive) {
+                    PrismSecondaryButton(
+                        text = "Stop 16-Bit Capture",
+                        icon = Icons.Rounded.HighQuality,
+                        tint = PrismColors.LabMint,
+                        borderColor = PrismColors.LabMint.copy(alpha = 0.5f),
+                        onClick = {
+                            if (shizukuActive) ShizukuAudioClient.stop()
+                            if (PlaybackCaptureHub.active) PlaybackCaptureService.stop(context)
                             refreshDiagnostics()
-                        } else {
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    PrismNeonButton(
+                        text = if (shizukuRunning) "Enable via Shizuku (No Prompt)" else "Enable via Shizuku (Not Running)",
+                        icon = Icons.Rounded.HighQuality,
+                        accent = PrismColors.LabMint,
+                        enabled = shizukuRunning,
+                        onClick = {
+                            ShizukuAudioClient.start(context)
+                            scope.launch {
+                                delay(400L)
+                                refreshDiagnostics()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    PrismSecondaryButton(
+                        text = "Enable via Screen Capture (MediaProjection)",
+                        icon = Icons.Rounded.HighQuality,
+                        onClick = {
                             context.startActivity(Intent(context, PlaybackCaptureActivity::class.java))
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         }
 

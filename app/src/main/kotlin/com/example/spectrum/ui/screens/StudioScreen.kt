@@ -57,6 +57,7 @@ import com.example.spectrum.SetupActivity
 import com.example.spectrum.SpectrumConfig
 import com.example.spectrum.SwitchWidgetProvider
 import com.example.spectrum.Wallpapers
+import com.example.spectrum.shizuku.ShizukuAudioClient
 import com.example.spectrum.ui.components.BrailleArt
 import com.example.spectrum.ui.components.PrismCard
 import com.example.spectrum.ui.components.PrismNeonButton
@@ -214,14 +215,25 @@ fun StudioScreen(
         ) {
             QuickToolTile(
                 title = if (is16BitActive) "16-Bit Active" else "16-Bit Audio",
-                subtitle = if (is16BitActive) "Tap to stop" else "Hi-res capture",
+                subtitle = when {
+                    is16BitActive && ShizukuAudioClient.shizukuActive -> "Shizuku · tap to stop"
+                    is16BitActive -> "Tap to stop"
+                    ShizukuAudioClient.isShizukuRunning() -> "Shizuku · no prompt"
+                    else -> "Hi-res capture"
+                },
                 icon = Icons.Rounded.HighQuality,
                 accent = audioTileAccent,
                 highlighted = is16BitActive,
                 modifier = Modifier.weight(1f),
                 onClick = {
-                    if (PlaybackCaptureHub.active) {
-                        PlaybackCaptureService.stop(context)
+                    if (PlaybackCaptureHub.active || ShizukuAudioClient.shizukuActive) {
+                        if (ShizukuAudioClient.shizukuActive) {
+                            ShizukuAudioClient.stop()
+                        } else {
+                            PlaybackCaptureService.stop(context)
+                        }
+                        onRefreshState()
+                    } else if (ShizukuAudioClient.start(context)) {
                         onRefreshState()
                     } else {
                         context.startActivity(Intent(context, PlaybackCaptureActivity::class.java))

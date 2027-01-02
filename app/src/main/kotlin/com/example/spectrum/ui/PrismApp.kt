@@ -246,7 +246,15 @@ fun PrismApp(
             if (event == Lifecycle.Event.ON_RESUME) uiState.refreshAll()
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        PlaybackCaptureHub.stateListener = {
+            scope.launch(Dispatchers.Main.immediate) {
+                uiState.is16BitActive = PlaybackCaptureHub.active
+            }
+        }
+        onDispose {
+            PlaybackCaptureHub.stateListener = null
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(

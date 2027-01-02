@@ -31,22 +31,30 @@ object PlaybackCaptureHub {
 
     private var lastReadSeq = 0L
 
-    fun markStarted(rateHz: Int) = synchronized(lock) {
-        ring.fill(0f)
-        writePos = 0
-        filled = 0
-        prevSample = 0f
-        lastReadSeq = 0L
-        updates = 0L
-        sampleRateHz = rateHz
-        active = true
-        status = "capturing 16-bit PCM ($rateHz Hz)"
+    @Volatile var stateListener: (() -> Unit)? = null
+
+    fun markStarted(rateHz: Int, label: String = "capturing 16-bit PCM ($rateHz Hz)") {
+        synchronized(lock) {
+            ring.fill(0f)
+            writePos = 0
+            filled = 0
+            prevSample = 0f
+            lastReadSeq = 0L
+            updates = 0L
+            sampleRateHz = rateHz
+            active = true
+            status = label
+        }
+        stateListener?.invoke()
     }
 
-    fun markStopped(reason: String = "off (using 8-bit Visualizer)") = synchronized(lock) {
-        active = false
-        lastWasNew = false
-        status = reason
+    fun markStopped(reason: String = "off (using 8-bit Visualizer)") {
+        synchronized(lock) {
+            active = false
+            lastWasNew = false
+            status = reason
+        }
+        stateListener?.invoke()
     }
 
     /** Appends [count] stereo-interleaved 16-bit PCM samples as mono floats in `-1.0..1.0`. */

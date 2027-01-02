@@ -26,10 +26,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.MicOff
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
@@ -44,10 +42,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -58,15 +57,16 @@ import com.example.spectrum.SetupActivity
 import com.example.spectrum.SpectrumConfig
 import com.example.spectrum.SwitchWidgetProvider
 import com.example.spectrum.Wallpapers
-import com.example.spectrum.aurora.model.AuroraConfig
-import com.example.spectrum.ui.components.AuroraCardThumbnailPreview
+import com.example.spectrum.ui.components.BrailleArt
 import com.example.spectrum.ui.components.PrismCard
 import com.example.spectrum.ui.components.PrismNeonButton
 import com.example.spectrum.ui.components.PrismSecondaryButton
 import com.example.spectrum.ui.components.PrismSectionHeader
 import com.example.spectrum.ui.components.PrismStatusBadge
-import com.example.spectrum.ui.components.SpektremLivePreview
+import com.example.spectrum.ui.theme.LocalPrismRainbow
 import com.example.spectrum.ui.theme.PrismColors
+
+private val AsciiCanvasShape = RoundedCornerShape(14.dp)
 
 @Composable
 fun StudioScreen(
@@ -74,16 +74,20 @@ fun StudioScreen(
     activeKind: Wallpapers.Kind,
     hasAudioPermission: Boolean,
     is16BitActive: Boolean,
-    spektremConfig: SpectrumConfig,
-    auroraConfig: AuroraConfig,
+    spectrumConfig: SpectrumConfig,
+    spectrumAccent: Color,
     onRequestAudioPermission: () -> Unit,
     onOpenCustomize: (Wallpapers.Kind) -> Unit,
-    onOpenDirector: () -> Unit,
     onRefreshState: () -> Unit,
-    contentBottomPadding: PaddingValues = PaddingValues(bottom = 104.dp)
+    contentBottomPadding: PaddingValues = PaddingValues(bottom = 104.dp),
 ) {
     val context = LocalContext.current
+    val rainbowMode = LocalPrismRainbow.current
     var showWidgetGuide by remember { mutableStateOf(false) }
+
+    val spectrumBraille = remember(spectrumConfig.style) {
+        BrailleArt.renderStudioSpectrum(style = spectrumConfig.style)
+    }
 
     Column(
         modifier = Modifier
@@ -98,21 +102,19 @@ fun StudioScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column {
-                Text(
-                    text = "Prysm",
-                    style = MaterialTheme.typography.headlineLarge
-                )
-                Text(
-                    text = "Live Music Wallpapers",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = PrismColors.TextSecondary
-                )
-            }
+            Text(
+                text = "Prysm",
+                style = if (rainbowMode) {
+                    MaterialTheme.typography.headlineLarge.copy(brush = PrismColors.AuroraTitleBrush)
+                } else {
+                    MaterialTheme.typography.headlineLarge
+                }
+            )
             PrismStatusBadge(
                 text = if (isWallpaperActive) "${activeKind.label} Live" else "Not Applied",
-                color = if (isWallpaperActive) PrismColors.forKind(activeKind) else PrismColors.TextSecondary,
-                showDot = true
+                color = if (isWallpaperActive) PrismColors.forKind(activeKind, spectrumConfig.theme) else PrismColors.TextSecondary,
+                showDot = true,
+                rainbow = isWallpaperActive && activeKind == Wallpapers.Kind.AURORA
             )
         }
 
@@ -123,8 +125,7 @@ fun StudioScreen(
                     Box(
                         modifier = Modifier
                             .size(38.dp)
-                            .clip(CircleShape)
-                            .background(PrismColors.Warning.copy(alpha = 0.16f)),
+                            .background(PrismColors.Warning.copy(alpha = 0.16f), CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -142,7 +143,7 @@ fun StudioScreen(
                             color = PrismColors.TextPrimary
                         )
                         Text(
-                            text = "Allow audio so Prysm reacts to your music instead of staying idle.",
+                            text = "Allow audio so Prysm reacts to your music.",
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
@@ -162,59 +163,76 @@ fun StudioScreen(
             PrismCard {
                 Text("Quick Start", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(8.dp))
-                QuickStartStep("1", "Tap Apply on Spektrem or Aurora below")
-                QuickStartStep("2", "Confirm \"Set wallpaper\" in the system preview")
-                QuickStartStep("3", "Choose Home screen — switching afterwards is instant")
+                QuickStartStep("1", "Tap Apply on Spectrum or Aurora", spectrumAccent)
+                QuickStartStep("2", "Confirm \"Set wallpaper\" in the preview", spectrumAccent)
+                QuickStartStep("3", "Choose Home screen — switching afterwards is instant", spectrumAccent)
             }
         }
 
-        PrismSectionHeader(title = "Live Wallpapers")
+        PrismSectionHeader(title = "Wallpapers")
 
+        // Spectrum Card — high-res Unicode Braille Mirrored Equalizer in active Spectrum color
         WallpaperHeroCard(
             kind = Wallpapers.Kind.SPECTRUM,
-            tagline = "Minimalist geometric bars, waveform & horizon on pure OLED black.",
-            subtitleBadge = "OLED Geometric",
-            isCurrentActive = isWallpaperActive && activeKind == Wallpapers.Kind.SPECTRUM,
+            brailleArt = spectrumBraille,
+            accent = spectrumAccent,
+            useAuroraRainbow = false,
+            subtitleTag = spectrumConfig.theme.label,
+            isCurrentActive = isWallpaperActive && (activeKind == Wallpapers.Kind.SPECTRUM),
             isWallpaperApplied = isWallpaperActive,
-            preview = {
-                SpektremLivePreview(
-                    config = spektremConfig,
-                    modifier = Modifier.fillMaxWidth().height(116.dp)
-                )
-            },
             onApplyOrSwitch = { launchSetup(context, Wallpapers.Kind.SPECTRUM.key) },
             onCustomize = { onOpenCustomize(Wallpapers.Kind.SPECTRUM) }
         )
 
         Spacer(Modifier.height(14.dp))
 
+        // Aurora Card — interwoven 3-ribbon Aurora Borealis Unicode Braille in celestial rainbow
         WallpaperHeroCard(
             kind = Wallpapers.Kind.AURORA,
-            tagline = "Portrait-fitted Royal 197 ribbons, reaction-diffusion trails & native instrument organs.",
-            subtitleBadge = "Royal 197 · GLES 3.0",
-            isCurrentActive = isWallpaperActive && activeKind == Wallpapers.Kind.AURORA,
+            brailleArt = BrailleArt.CARD_AURORA_RIBBONS,
+            accent = PrismColors.AuroraAmber,
+            useAuroraRainbow = true,
+            subtitleTag = "Celestial",
+            isCurrentActive = isWallpaperActive && (activeKind == Wallpapers.Kind.AURORA),
             isWallpaperApplied = isWallpaperActive,
-            preview = {
-                AuroraCardThumbnailPreview(
-                    config = auroraConfig,
-                    modifier = Modifier.fillMaxWidth().height(116.dp)
-                )
-            },
             onApplyOrSwitch = { launchSetup(context, Wallpapers.Kind.AURORA.key) },
             onCustomize = { onOpenCustomize(Wallpapers.Kind.AURORA) }
         )
 
-        PrismSectionHeader(title = "Quick Tools")
+        PrismSectionHeader(title = "Tools")
+
+        val audioTileAccent = when {
+            is16BitActive -> PrismColors.LabMint
+            rainbowMode -> PrismColors.AuroraTabAccents[0]
+            else -> spectrumAccent
+        }
+        val widgetTileAccent = if (rainbowMode) PrismColors.AuroraTabAccents[1] else spectrumAccent
 
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             QuickToolTile(
+                title = if (is16BitActive) "16-Bit Active" else "16-Bit Audio",
+                subtitle = if (is16BitActive) "Tap to stop" else "Hi-res capture",
+                icon = Icons.Rounded.HighQuality,
+                accent = audioTileAccent,
+                highlighted = is16BitActive,
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    if (PlaybackCaptureHub.active) {
+                        PlaybackCaptureService.stop(context)
+                        onRefreshState()
+                    } else {
+                        context.startActivity(Intent(context, PlaybackCaptureActivity::class.java))
+                    }
+                }
+            )
+            QuickToolTile(
                 title = "Switch Widget",
-                subtitle = "1×1 instant toggle",
+                subtitle = "2×2 Braille",
                 icon = Icons.Rounded.Widgets,
-                accent = PrismColors.SpektremCyan,
+                accent = widgetTileAccent,
                 modifier = Modifier.weight(1f),
                 onClick = {
                     val manager = AppWidgetManager.getInstance(context)
@@ -229,66 +247,12 @@ fun StudioScreen(
                     }
                 }
             )
-            QuickToolTile(
-                title = if (is16BitActive) "16-Bit Active" else "16-Bit Audio",
-                subtitle = if (is16BitActive) "Tap to stop" else "Hi-res capture",
-                icon = Icons.Rounded.HighQuality,
-                accent = if (is16BitActive) PrismColors.LabMint else PrismColors.AuroraAmber,
-                highlighted = is16BitActive,
-                modifier = Modifier.weight(1f),
-                onClick = {
-                    if (PlaybackCaptureHub.active) {
-                        PlaybackCaptureService.stop(context)
-                        onRefreshState()
-                    } else {
-                        context.startActivity(Intent(context, PlaybackCaptureActivity::class.java))
-                    }
-                }
-            )
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        PrismCard(
-            modifier = Modifier.clickable { onOpenDirector() },
-            contentPadding = PaddingValues(14.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(PrismColors.LabMint.copy(alpha = 0.14f))
-                        .border(1.dp, PrismColors.LabMint.copy(alpha = 0.4f), RoundedCornerShape(12.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.GraphicEq,
-                        contentDescription = null,
-                        tint = PrismColors.LabMint,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                Spacer(Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Aurora Scenario Director", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "Live GLES 3.0 stage, scenario triggers, instrument pads & 1-tap AI Snapshot",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-                Icon(
-                    imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = "Open Scenario Director",
-                    tint = PrismColors.LabMint,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
         }
 
         Spacer(Modifier.height(16.dp))
+        val versionLabel = remember(context) { appVersionLabel(context) }
         Text(
-            text = appVersionLabel(context),
+            text = versionLabel,
             style = MaterialTheme.typography.bodySmall,
             color = PrismColors.TextTertiary,
             modifier = Modifier.align(Alignment.CenterHorizontally)
@@ -303,11 +267,11 @@ fun StudioScreen(
             textContentColor = PrismColors.TextSecondary,
             title = { Text("Add Prysm Switch Widget") },
             text = {
-                Text("Long-press an empty spot on your home screen, open Widgets, and drag \"Prysm switch\" onto your home screen.")
+                Text("Long-press an empty spot on your home screen, open Widgets → Prysm, and drag \"Prysm Switch\" onto your home screen (2×2 widget).")
             },
             confirmButton = {
                 TextButton(onClick = { showWidgetGuide = false }) {
-                    Text("Got it", color = PrismColors.SpektremCyan)
+                    Text("Got it", color = spectrumAccent)
                 }
             }
         )
@@ -317,49 +281,100 @@ fun StudioScreen(
 @Composable
 private fun WallpaperHeroCard(
     kind: Wallpapers.Kind,
-    tagline: String,
-    subtitleBadge: String,
+    brailleArt: String,
+    accent: Color,
+    useAuroraRainbow: Boolean,
+    subtitleTag: String,
     isCurrentActive: Boolean,
     isWallpaperApplied: Boolean,
-    preview: @Composable () -> Unit,
     onApplyOrSwitch: () -> Unit,
     onCustomize: () -> Unit
 ) {
-    val accent = PrismColors.forKind(kind)
-    PrismCard(highlightColor = if (isCurrentActive) accent else null) {
-        Box(modifier = Modifier.fillMaxWidth().clickable { onCustomize() }) {
-            preview()
+    PrismCard(
+        highlightColor = if (isCurrentActive) accent else null,
+        rainbow = useAuroraRainbow,
+        contentPadding = PaddingValues(14.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = kind.label,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = PrismColors.TextPrimary
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = subtitleTag,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (useAuroraRainbow) PrismColors.TextSecondary else accent.copy(alpha = 0.8f)
+                )
+            }
             if (isCurrentActive) {
                 PrismStatusBadge(
                     text = "Active",
                     color = accent,
-                    modifier = Modifier.align(Alignment.TopEnd).padding(10.dp)
+                    showDot = true,
+                    rainbow = useAuroraRainbow
                 )
             }
         }
-        Spacer(Modifier.height(14.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = kind.label,
-                style = MaterialTheme.typography.headlineSmall
+
+        Spacer(Modifier.height(10.dp))
+
+        val canvasBorderModifier = if (useAuroraRainbow) {
+            Modifier.border(
+                1.dp,
+                if (isCurrentActive) PrismColors.AuroraRainbowBorderBrush else PrismColors.AuroraRainbowBorderSubtleBrush,
+                AsciiCanvasShape
             )
-            Text(
-                text = subtitleBadge,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Medium,
-                color = accent.copy(alpha = 0.85f)
+        } else {
+            Modifier.border(
+                1.dp,
+                accent.copy(alpha = if (isCurrentActive) 0.55f else 0.24f),
+                AsciiCanvasShape
             )
         }
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = tagline,
-            style = MaterialTheme.typography.bodyMedium
-        )
-        Spacer(Modifier.height(14.dp))
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(126.dp)
+                .background(Color.Black, AsciiCanvasShape)
+                .then(canvasBorderModifier)
+                .clickable { onCustomize() },
+            contentAlignment = Alignment.Center
+        ) {
+            // Unobstructed Unicode Braille dot-matrix art (zero bitmaps)
+            val artStyle = if (useAuroraRainbow) {
+                TextStyle(
+                    brush = PrismColors.AuroraRainbowBrush,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Normal,
+                    fontSize = 11.5.sp,
+                    lineHeight = 12.2.sp
+                )
+            } else {
+                TextStyle(
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Normal,
+                    fontSize = 9.6.sp,
+                    lineHeight = 10.2.sp,
+                    color = accent.copy(alpha = if (isCurrentActive) 0.96f else 0.84f)
+                )
+            }
+            Text(
+                text = brailleArt,
+                softWrap = false,
+                style = artStyle
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -369,15 +384,16 @@ private fun WallpaperHeroCard(
                     text = if (isWallpaperApplied) "Switch" else "Apply",
                     icon = Icons.Rounded.Bolt,
                     accent = accent,
+                    rainbow = useAuroraRainbow,
                     onClick = onApplyOrSwitch,
                     modifier = Modifier.weight(1f)
                 )
             }
             PrismSecondaryButton(
-                text = if (kind == Wallpapers.Kind.AURORA) "Aurora Studio" else "Customize",
+                text = "Customize",
                 icon = Icons.Rounded.Tune,
-                tint = if (isCurrentActive) accent else PrismColors.TextPrimary,
-                borderColor = if (isCurrentActive) accent.copy(alpha = 0.5f) else PrismColors.BorderStrong,
+                tint = if (isCurrentActive) (if (useAuroraRainbow) PrismColors.TextPrimary else accent) else PrismColors.TextPrimary,
+                borderColor = if (isCurrentActive) (if (useAuroraRainbow) PrismColors.SystemViolet.copy(alpha = 0.6f) else accent.copy(alpha = 0.5f)) else PrismColors.BorderStrong,
                 onClick = onCustomize,
                 modifier = Modifier.weight(1f)
             )
@@ -403,8 +419,7 @@ private fun QuickToolTile(
         Box(
             modifier = Modifier
                 .size(36.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(accent.copy(alpha = 0.14f))
+                .background(accent.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
                 .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(10.dp)),
             contentAlignment = Alignment.Center
         ) {
@@ -418,7 +433,7 @@ private fun QuickToolTile(
 }
 
 @Composable
-private fun QuickStartStep(number: String, text: String) {
+private fun QuickStartStep(number: String, text: String, accent: Color) {
     Row(
         modifier = Modifier.padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -426,15 +441,14 @@ private fun QuickStartStep(number: String, text: String) {
         Box(
             modifier = Modifier
                 .size(22.dp)
-                .clip(CircleShape)
-                .background(PrismColors.SpektremCyan.copy(alpha = 0.16f)),
+                .background(accent.copy(alpha = 0.16f), CircleShape),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = number,
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.Bold,
-                color = PrismColors.SpektremCyan
+                color = accent
             )
         }
         Spacer(Modifier.width(10.dp))

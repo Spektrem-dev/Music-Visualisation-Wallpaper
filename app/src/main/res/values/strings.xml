@@ -1,26 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Prysm</string>
-    <string name="wallpaper_spectrum">Spektrem</string>
+    <string name="wallpaper_spectrum">Spectrum</string>
     <string name="wallpaper_aurora">Aurora</string>
-    <string name="wallpaper_spectrum_desc">Prysm: the original Spektrem bars, bass on the left, voices in the middle, treble on the right, moving with the music playing on your phone. Aurora is the other look of the same app.</string>
-    <string name="wallpaper_aurora_desc">Prysm: Aurora, flowing colour trails that pulse and speed up with the music playing on your phone, and follow its tempo. Spektrem is the other look of the same app.</string>
+    <string name="wallpaper_spectrum_desc">Prysm: the original Spectrum bars, bass on the left, voices in the middle, treble on the right, moving with the music playing on your phone. Aurora is the other look of the same app.</string>
+    <string name="wallpaper_aurora_desc">Prysm: Aurora, flowing colour trails that pulse and speed up with the music playing on your phone, and follow its tempo. Spectrum is the other look of the same app.</string>
     <string name="grant_audio">Grant audio permission</string>
     <string name="open_app_settings">Open app settings</string>
-    <string name="audio_test_title">Spektrem settings</string>
-    <string name="settings_title">Spektrem settings</string>
+    <string name="audio_test_title">Spectrum settings</string>
+    <string name="settings_title">Spectrum settings</string>
     <string name="mode_auto">Mode: Auto (bass left, vocals middle, treble right). Tap for Classic</string>
     <string name="mode_classic">Mode: Classic (original maths). Tap for Auto</string>
     <string name="balance_help">Auto balance. 100% = neutral, 25% = a quarter as tall. Bars always keep the same width. Move a slider while music plays, the wallpaper follows.</string>
     <string name="reset_balance">Reset balance</string>
-    <string name="audio_test_short">Settings</string>
     <string name="audio_denied">Without audio permission the wallpaper only shows its idle animation. You can grant it later from the audio test screen.</string>
     <string name="test_audio">Test audio capture</string>
     <string name="audio_permission">Audio permission: %1$s\nThe wallpaper reacts to whatever is playing on the device. Without the permission it shows its idle animation.</string>
     <string name="testing">Testing audio capture...</string>
-    <string name="widget_label">Prysm switch</string>
-    <string name="widget_description">Says which look it will switch to (Spektrem or Aurora). One tap switches instantly, no picker.</string>
-    <string name="shortcut_spectrum">Spektrem</string>
-    <string name="shortcut_aurora">Aurora</string>
-    <string name="shortcut_aurora_settings">Aurora settings</string>
+    <string name="widget_label">Prysm Switch</string>
+    <string name="widget_description">2x2 Unicode Braille switch widget. Tap to toggle instantly between Spectrum and Aurora.</string>
+    <string name="widget_preview_ascii" translatable="false">⠀⠀⠀⡀⡆⠀⠀⠀⡇⡄⠀⠀⠀⡀⠀⠀⠀\n⠀⠀⡄⡇⡇⡇⡀⡆⡇⡇⡄⠀⡆⡇⡄⠀⠀\n⡀⡆⡇⡇⡇⡇⡇⡇⡇⡇⡇⡇⡇⡇⡇⡆⡀\n⡷⡷⡷⣿⣿⣿⡷⡷⣿⣿⡷⡷⡷⣿⡷⡷⡷\n⠁⠇⡇⡇⡇⡇⡇⡇⡇⡇⡇⡇⡇⡇⡇⠇⠁\n⠀⠀⠃⡇⡇⡇⠁⠇⡇⡇⠃⠀⠇⡇⠃⠀⠀\n⠀⠀⠀⠁⠇⠀⠀⠀⡇⠃⠀⠀⠀⠁⠀⠀⠀</string>
+    <string name="widget_tap_hint">TAP TO SWITCH ⇄</string>
 </resources>

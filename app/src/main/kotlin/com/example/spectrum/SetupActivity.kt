@@ -23,14 +23,19 @@ class SetupActivity : Activity() {
             else -> Wallpapers.Kind.fromKey(t) ?: Wallpapers.Kind.SPECTRUM
         }
         AuroraDiagnostics.init(this)
-        if (kind == Wallpapers.Kind.AURORA) AuroraDiagnostics.clearCrashPending()
-        ModeStore.set(this, kind)
         if (Wallpapers.isActive(this)) {
+            if (ModeStore.get(this) == kind) {
+                finish()
+                return
+            }
+            if (kind == Wallpapers.Kind.AURORA) AuroraDiagnostics.clearCrashPending()
+            ModeStore.set(this, kind)
             SwitchWidgetProvider.refresh(this)
-            Toast.makeText(this, "${kind.label} is on", Toast.LENGTH_SHORT).show()
             finish()
             return
         }
+        if (kind == Wallpapers.Kind.AURORA) AuroraDiagnostics.clearCrashPending()
+        ModeStore.set(this, kind)
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             open()
         } else {

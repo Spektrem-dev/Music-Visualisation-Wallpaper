@@ -36,6 +36,9 @@ class AuroraSpectrumAnalyzer {
         private val SIX_EDGES_HZ = doubleArrayOf(40.0, 130.0, 320.0, 1200.0, 4000.0, 8000.0, 16000.0)
     }
 
+    /** When false, skips the second Hann-windowed 6-band FFT to save CPU when instruments aren't active. */
+    var computeSixBands: Boolean = true
+
     /** First 512 signed waveform samples (`-128..127`), consumed by Royal 197's three custom ribbons. */
     val wave512 = FloatArray(BINS)
 
@@ -200,18 +203,22 @@ class AuroraSpectrumAnalyzer {
             band3Db[r] = if (silent) -90.0 else (20.0 * log10(sqrt(sumSq) * 4.0 / (FFT_SIZE * 127.0) + 1e-5)).coerceAtLeast(-90.0)
         }
 
-        for ((k, hz) in SIX_EDGES_HZ.withIndex()) sixEdges[k] = idx(hz)
-        for (r in 0 until 6) {
-            val from = sixEdges[r]
-            val to = sixEdges[r + 1].coerceAtLeast(from + 1)
-            var sumSq = 0.0
-            for (a in from until to) sumSq += wRe[a] * wRe[a] + wIm[a] * wIm[a]
-            val db = if (silent) -90.0 else (20.0 * log10(sqrt(sumSq) * 4.0 / (FFT_SIZE * 127.0) + 1e-5)).coerceAtLeast(-90.0)
-            band6Db[r] = db
-            val prevClamped = max(prevBand6Db[r], NOISE_FLOOR_DB)
-            val nowClamped = max(db, NOISE_FLOOR_DB)
-            band6RiseDb[r] = if (silent || prevBand6Db[r] <= -89.0) 0.0 else max(0.0, nowClamped - prevClamped)
-            prevBand6Db[r] = db
+        if (computeSixBands) {
+            for ((k, hz) in SIX_EDGES_HZ.withIndex()) sixEdges[k] = idx(hz)
+            for (r in 0 until 6) {
+                val from = sixEdges[r]
+                val to = sixEdges[r + 1].coerceAtLeast(from + 1)
+                var sumSq = 0.0
+                for (a in from until to) sumSq += wRe[a] * wRe[a] + wIm[a] * wIm[a]
+                val db = if (silent) -90.0 else (20.0 * log10(sqrt(sumSq) * 4.0 / (FFT_SIZE * 127.0) + 1e-5)).coerceAtLeast(-90.0)
+                band6Db[r] = db
+                val prevClamped = max(prevBand6Db[r], NOISE_FLOOR_DB)
+                val nowClamped = max(db, NOISE_FLOOR_DB)
+                band6RiseDb[r] = if (silent || prevBand6Db[r] <= -89.0) 0.0 else max(0.0, nowClamped - prevClamped)
+                prevBand6Db[r] = db
+            }
+        } else {
+            band6RiseDb.fill(0.0)
         }
 
         for (r in 0 until 3) {

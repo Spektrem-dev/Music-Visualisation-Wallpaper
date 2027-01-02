@@ -104,7 +104,7 @@ class SpectrumCoreTest {
     }
 
     @Test fun silenceTransitionsSmoothlyToSereneIdleWave() {
-        val engine = SpectrumEngine(SpectrumConfig(barCount = 48))
+        val engine = SpectrumEngine(SpectrumConfig(idleStyle = IdleStyle.MODERN, barCount = 48))
         val pcm = sinePcm(440f, amp = 0.9f)
         repeat(15) {
             engine.onPcm16(pcm, 44100)

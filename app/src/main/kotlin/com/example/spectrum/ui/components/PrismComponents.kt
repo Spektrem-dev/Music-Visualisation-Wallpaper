@@ -1,12 +1,13 @@
 package com.example.spectrum.ui.components
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,22 +29,29 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -52,36 +60,101 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.spectrum.ui.theme.LocalPrismAccent
+import com.example.spectrum.ui.theme.LocalPrismRainbow
 import com.example.spectrum.ui.theme.PrismColors
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** Elevated OLED smoked-glass card with optional neon highlight border. */
+private val CardShape = RoundedCornerShape(20.dp)
+private val GroupTopShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+private val GroupMiddleShape = RoundedCornerShape(0.dp)
+private val GroupBottomShape = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp)
+private val ButtonShape = RoundedCornerShape(14.dp)
+private val SegmentContainerShape = RoundedCornerShape(14.dp)
+private val SegmentItemShape = RoundedCornerShape(11.dp)
+private val DefaultCardPadding = PaddingValues(16.dp)
+private val TickMarkColor = PrismColors.TextTertiary.copy(alpha = 0.75f)
+private val MeterRefColor = PrismColors.TextPrimary.copy(alpha = 0.85f)
+private val DividerSubtle = PrismColors.BorderSubtle.copy(alpha = 0.5f)
+
+enum class CardGroupPosition { SINGLE, TOP, MIDDLE, BOTTOM }
+
+/** Elevated OLED smoked-glass card with optional neon or Aurora rainbow highlight border. */
 @Composable
 fun PrismCard(
     modifier: Modifier = Modifier,
     highlightColor: Color? = null,
-    contentPadding: PaddingValues = PaddingValues(16.dp),
+    rainbow: Boolean = LocalPrismRainbow.current,
+    contentPadding: PaddingValues = DefaultCardPadding,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val shape = RoundedCornerShape(20.dp)
-    val borderColor = highlightColor?.copy(alpha = 0.55f) ?: PrismColors.BorderSubtle
-    val bgBrush = if (highlightColor != null) {
-        Brush.verticalGradient(
-            listOf(
-                highlightColor.copy(alpha = 0.08f),
-                PrismColors.Surface1
-            )
-        )
+    val useRainbow = rainbow && highlightColor != null
+    val bgMod = when {
+        useRainbow -> Modifier.background(PrismColors.Surface1, CardShape)
+        highlightColor != null -> {
+            val brush = remember(highlightColor) {
+                Brush.verticalGradient(listOf(highlightColor.copy(alpha = 0.08f), PrismColors.Surface1))
+            }
+            Modifier.background(brush, CardShape)
+        }
+        else -> Modifier.background(PrismColors.Surface1, CardShape)
+    }
+    val borderMod = if (useRainbow) {
+        Modifier.border(1.dp, PrismColors.AuroraRainbowBorderBrush, CardShape)
     } else {
-        Brush.verticalGradient(listOf(PrismColors.Surface1, PrismColors.Surface1))
+        Modifier.border(1.dp, highlightColor?.copy(alpha = 0.55f) ?: PrismColors.BorderSubtle, CardShape)
     }
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(bgBrush, shape)
-            .border(1.dp, borderColor, shape)
+            .then(bgMod)
+            .then(borderMod)
             .padding(contentPadding),
+        content = content
+    )
+}
+
+/**
+ * Lightweight grouped card item for LazyColumn so multi-slider cards can be split into
+ * 1 item per slider (preventing multi-slider jank spikes during scrolling).
+ */
+@Composable
+fun PrismGroupedItem(
+    position: CardGroupPosition,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val shape = when (position) {
+        CardGroupPosition.SINGLE -> CardShape
+        CardGroupPosition.TOP -> GroupTopShape
+        CardGroupPosition.MIDDLE -> GroupMiddleShape
+        CardGroupPosition.BOTTOM -> GroupBottomShape
+    }
+    val topPad = if (position == CardGroupPosition.TOP || position == CardGroupPosition.SINGLE) 14.dp else 4.dp
+    val bottomPad = if (position == CardGroupPosition.BOTTOM || position == CardGroupPosition.SINGLE) 14.dp else 4.dp
+    val showBottomDivider = position == CardGroupPosition.TOP || position == CardGroupPosition.MIDDLE
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(PrismColors.Surface1, shape)
+            .drawBehind {
+                val stroke = 1.dp.toPx()
+                val border = PrismColors.BorderSubtle
+                val inset = 16.dp.toPx()
+                drawLine(border, Offset(stroke * 0.5f, 0f), Offset(stroke * 0.5f, size.height), stroke)
+                drawLine(border, Offset(size.width - stroke * 0.5f, 0f), Offset(size.width - stroke * 0.5f, size.height), stroke)
+                if (position == CardGroupPosition.TOP || position == CardGroupPosition.SINGLE) {
+                    drawLine(border, Offset(inset, stroke * 0.5f), Offset(size.width - inset, stroke * 0.5f), stroke)
+                }
+                if (position == CardGroupPosition.BOTTOM || position == CardGroupPosition.SINGLE) {
+                    drawLine(border, Offset(inset, size.height - stroke * 0.5f), Offset(size.width - inset, size.height - stroke * 0.5f), stroke)
+                }
+                if (showBottomDivider) {
+                    drawLine(DividerSubtle, Offset(inset, size.height - stroke * 0.5f), Offset(size.width - inset, size.height - stroke * 0.5f), stroke)
+                }
+            }
+            .padding(start = 16.dp, end = 16.dp, top = topPad, bottom = bottomPad),
         content = content
     )
 }
@@ -109,29 +182,37 @@ fun PrismSectionHeader(
     }
 }
 
-/** Glowing neon status pill with optional live dot. */
+/** Glowing neon status pill with optional live dot and Aurora rainbow styling. */
 @Composable
 fun PrismStatusBadge(
     text: String,
+    modifier: Modifier = Modifier,
     color: Color = LocalPrismAccent.current,
     showDot: Boolean = true,
-    modifier: Modifier = Modifier
+    rainbow: Boolean = LocalPrismRainbow.current
 ) {
+    val bgMod = if (rainbow) {
+        Modifier
+            .background(PrismColors.AuroraRainbowSoftBrush, CircleShape)
+            .border(1.dp, PrismColors.AuroraRainbowBorderBrush, CircleShape)
+    } else {
+        Modifier
+            .background(color.copy(alpha = 0.14f), CircleShape)
+            .border(1.dp, color.copy(alpha = 0.45f), CircleShape)
+    }
     Row(
         modifier = modifier
-            .clip(CircleShape)
-            .background(color.copy(alpha = 0.14f))
-            .border(1.dp, color.copy(alpha = 0.45f), CircleShape)
+            .then(bgMod)
             .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (showDot) {
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(color)
-            )
+            val dotMod = if (rainbow) {
+                Modifier.size(6.dp).background(PrismColors.AuroraRainbowBrush, CircleShape)
+            } else {
+                Modifier.size(6.dp).background(color, CircleShape)
+            }
+            Box(modifier = dotMod)
             Spacer(Modifier.width(6.dp))
         }
         Text(
@@ -139,14 +220,13 @@ fun PrismStatusBadge(
             fontSize = 10.5.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = 0.8.sp,
-            color = color,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            color = if (rainbow) PrismColors.TextPrimary else color,
+            maxLines = 1
         )
     }
 }
 
-/** Primary neon pill button with haptic feedback. */
+/** Primary neon pill button with haptic feedback (supports sleek Aurora rainbow fill). */
 @Composable
 fun PrismNeonButton(
     text: String,
@@ -154,36 +234,66 @@ fun PrismNeonButton(
     modifier: Modifier = Modifier,
     accent: Color = LocalPrismAccent.current,
     icon: ImageVector? = null,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    rainbow: Boolean = LocalPrismRainbow.current
 ) {
     val haptic = LocalHapticFeedback.current
-    Button(
-        onClick = {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            onClick()
-        },
-        enabled = enabled,
-        modifier = modifier.height(48.dp),
-        shape = RoundedCornerShape(14.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = accent,
-            contentColor = PrismColors.OnAccent,
-            disabledContainerColor = PrismColors.Surface2,
-            disabledContentColor = PrismColors.TextTertiary
-        ),
-        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp)
-    ) {
-        if (icon != null) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
+    if (rainbow && enabled) {
+        Row(
+            modifier = modifier
+                .height(48.dp)
+                .clip(ButtonShape)
+                .background(PrismColors.AuroraRainbowBrush, ButtonShape)
+                .clickable {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                }
+                .padding(horizontal = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            if (icon != null) {
+                Icon(icon, contentDescription = null, tint = PrismColors.OnAccent, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(
+                text = text,
+                color = PrismColors.OnAccent,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
-        Text(
-            text = text,
-            fontWeight = FontWeight.Bold,
-            fontSize = 14.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+    } else {
+        Button(
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            },
+            enabled = enabled,
+            modifier = modifier.height(48.dp),
+            shape = ButtonShape,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = accent,
+                contentColor = PrismColors.OnAccent,
+                disabledContainerColor = PrismColors.Surface2,
+                disabledContentColor = PrismColors.TextTertiary
+            ),
+            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 0.dp)
+        ) {
+            if (icon != null) {
+                Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(
+                text = text,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -202,7 +312,7 @@ fun PrismSecondaryButton(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier.height(46.dp),
-        shape = RoundedCornerShape(14.dp),
+        shape = ButtonShape,
         border = BorderStroke(1.dp, if (enabled) borderColor else PrismColors.BorderSubtle),
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = PrismColors.Surface2.copy(alpha = 0.65f),
@@ -225,7 +335,7 @@ fun PrismSecondaryButton(
     }
 }
 
-/** Equal-width neon segmented pill control. */
+/** Equal-width neon segmented pill control (zero animation-frame recomposition). */
 @Composable
 fun PrismSegmentedControl(
     options: List<String>,
@@ -233,36 +343,31 @@ fun PrismSegmentedControl(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
     accent: Color = LocalPrismAccent.current,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    rainbow: Boolean = LocalPrismRainbow.current
 ) {
     val haptic = LocalHapticFeedback.current
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(PrismColors.Surface2)
-            .border(1.dp, PrismColors.BorderSubtle, RoundedCornerShape(14.dp))
+            .background(PrismColors.Surface2, SegmentContainerShape)
+            .border(1.dp, PrismColors.BorderSubtle, SegmentContainerShape)
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         options.forEachIndexed { index, label ->
             val selected = index == selectedIndex
-            val bg by animateColorAsState(
-                targetValue = if (selected) accent else Color.Transparent,
-                animationSpec = tween(200),
-                label = "segBg"
-            )
-            val fg by animateColorAsState(
-                targetValue = if (selected) PrismColors.OnAccent else PrismColors.TextSecondary,
-                animationSpec = tween(200),
-                label = "segFg"
-            )
+            val fg = if (selected) PrismColors.OnAccent else PrismColors.TextSecondary
+            val itemBg = when {
+                selected && rainbow -> Modifier.background(PrismColors.AuroraRainbowBrush, SegmentItemShape)
+                selected -> Modifier.background(accent, SegmentItemShape)
+                else -> Modifier
+            }
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .height(38.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(bg)
+                    .then(itemBg)
                     .clickable(enabled = enabled) {
                         if (!selected) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -284,14 +389,15 @@ fun PrismSegmentedControl(
     }
 }
 
-/** Horizontal scrollable neon chips row. */
+/** Horizontal scrollable neon chips row (instant state, zero animation recompositions). */
 @Composable
 fun PrismChipRow(
     labels: List<String>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
-    accent: Color = LocalPrismAccent.current
+    accent: Color = LocalPrismAccent.current,
+    rainbow: Boolean = LocalPrismRainbow.current
 ) {
     val haptic = LocalHapticFeedback.current
     Row(
@@ -302,45 +408,54 @@ fun PrismChipRow(
     ) {
         labels.forEachIndexed { index, label ->
             val selected = index == selectedIndex
-            val bg by animateColorAsState(
-                if (selected) accent else PrismColors.Surface2,
-                tween(180),
-                label = "chipBg"
-            )
-            val border by animateColorAsState(
-                if (selected) accent else PrismColors.BorderSubtle,
-                tween(180),
-                label = "chipBorder"
-            )
-            val fg by animateColorAsState(
-                if (selected) PrismColors.OnAccent else PrismColors.TextPrimary,
-                tween(180),
-                label = "chipFg"
-            )
-            Surface(
-                shape = CircleShape,
-                color = bg,
-                border = BorderStroke(1.dp, border),
-                modifier = Modifier.clickable {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onSelect(index)
+            if (selected && rainbow) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(PrismColors.AuroraRainbowBrush, CircleShape)
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelect(index)
+                        }
+                ) {
+                    Text(
+                        text = label,
+                        color = PrismColors.OnAccent,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
                 }
-            ) {
-                Text(
-                    text = label,
-                    color = fg,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                )
+            } else {
+                Surface(
+                    shape = CircleShape,
+                    color = if (selected) accent else PrismColors.Surface2,
+                    border = BorderStroke(1.dp, if (selected) accent else PrismColors.BorderSubtle),
+                    modifier = Modifier.clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelect(index)
+                    }
+                ) {
+                    Text(
+                        text = label,
+                        color = if (selected) PrismColors.OnAccent else PrismColors.TextPrimary,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                }
             }
         }
     }
 }
 
 /**
- * Tactile neon slider with default-value tick mark, monospace value badge,
- * and tap-value-to-reset-to-default convenience.
+ * Option 4 Accident-Proof, Ultra-Lightweight Single-Node Neon Slider:
+ *  - NO tap-to-jump: accidental taps or scroll brushes anywhere on the track are 100% ignored.
+ *  - THUMB-ONLY GRAB: must touch within ~34dp of the glowing thumb handle AND drag horizontally
+ *    past touch slop to move the value; vertical drags pass straight to LazyColumn scrolling.
+ *  - LOCK SUPPORT: when [locked] is true, both dragging and value-pill reset are disabled cleanly.
+ *  - SINGLE pointerInput + drawBehind: minimal nodes, zero allocations during drag.
  */
 @Composable
 fun PrismNeonSlider(
@@ -355,12 +470,27 @@ fun PrismNeonSlider(
     unit: String = "%",
     defaultValue: Int? = null,
     accent: Color = LocalPrismAccent.current,
+    locked: Boolean = false,
+    rainbow: Boolean = LocalPrismRainbow.current,
     format: ((Int) -> String)? = null
 ) {
     val haptic = LocalHapticFeedback.current
-    val snapped = (min + ((value - min).toFloat() / step).roundToInt() * step).coerceIn(min, max)
+    val snapped = (min + (((value - min).toFloat() / step).roundToInt() * step)).coerceIn(min, max)
     val isDefault = defaultValue != null && snapped == defaultValue
     val valueText = format?.invoke(snapped) ?: "$snapped$unit"
+    val fraction = if (max > min) ((snapped - min).toFloat() / (max - min).toFloat()).coerceIn(0f, 1f) else 0f
+    val tickFraction = if (defaultValue != null && max > min) {
+        ((defaultValue - min).toFloat() / (max - min).toFloat()).coerceIn(0f, 1f)
+    } else -1f
+
+    var isGrabbed by remember { mutableStateOf(false) }
+
+    val latestSnapped by rememberUpdatedState(snapped)
+    val latestFraction by rememberUpdatedState(fraction)
+    val latestOnChange by rememberUpdatedState(onValueChange)
+    val latestLocked by rememberUpdatedState(locked)
+
+    val activeColor = if (locked) accent.copy(alpha = 0.42f) else accent
 
     Column(modifier = modifier.fillMaxWidth().padding(vertical = 6.dp)) {
         Row(
@@ -371,19 +501,19 @@ fun PrismNeonSlider(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
-                color = PrismColors.TextPrimary
+                color = if (locked) PrismColors.TextSecondary else PrismColors.TextPrimary
             )
+            val canReset = !locked && defaultValue != null && !isDefault
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .clip(CircleShape)
-                    .background(if (isDefault) PrismColors.Surface2 else accent.copy(alpha = 0.14f))
+                    .background(if (isDefault || locked) PrismColors.Surface2 else accent.copy(alpha = 0.14f), CircleShape)
                     .border(
                         1.dp,
-                        if (isDefault) PrismColors.BorderSubtle else accent.copy(alpha = 0.45f),
+                        if (isDefault || locked) PrismColors.BorderSubtle else accent.copy(alpha = 0.45f),
                         CircleShape
                     )
-                    .clickable(enabled = defaultValue != null && !isDefault) {
+                    .clickable(enabled = canReset) {
                         if (defaultValue != null) {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             onValueChange(defaultValue)
@@ -396,9 +526,9 @@ fun PrismNeonSlider(
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
                     fontSize = 12.sp,
-                    color = if (isDefault) PrismColors.TextSecondary else accent
+                    color = if (isDefault || locked) PrismColors.TextSecondary else accent
                 )
-                if (defaultValue != null && !isDefault) {
+                if (canReset) {
                     Spacer(Modifier.width(5.dp))
                     Text(
                         text = "↺",
@@ -409,44 +539,119 @@ fun PrismNeonSlider(
             }
         }
 
-        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            if (defaultValue != null && max > min) {
-                val fraction = ((defaultValue - min).toFloat() / (max - min).toFloat()).coerceIn(0f, 1f)
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp)
-                        .height(20.dp)
-                ) {
-                    val x = size.width * fraction
-                    drawLine(
-                        color = PrismColors.TextTertiary.copy(alpha = 0.7f),
-                        start = Offset(x, size.height * 0.25f),
-                        end = Offset(x, size.height * 0.75f),
-                        strokeWidth = 2.dp.toPx()
+        // Single-node accident-proof thumb-only horizontal drag track
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(38.dp)
+                .pointerInput(min, max, step) {
+                    val padPx = 12.dp.toPx()
+                    val grabRadiusPx = 34.dp.toPx()
+
+                    fun emitForX(xPx: Float) {
+                        val usable = (size.width - padPx * 2f).coerceAtLeast(1f)
+                        val f = ((xPx - padPx) / usable).coerceIn(0f, 1f)
+                        val raw = min + f * (max - min)
+                        val next = (min + (((raw - min) / step).roundToInt() * step)).coerceIn(min, max)
+                        if (next != latestSnapped) {
+                            if (defaultValue != null && next == defaultValue) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            latestOnChange(next)
+                        }
+                    }
+
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        if (latestLocked) return@awaitEachGesture
+
+                        // Accident guard: only respond if finger lands on/near the thumb handle
+                        val usableW = (size.width - padPx * 2f).coerceAtLeast(1f)
+                        val thumbX = padPx + usableW * latestFraction
+                        if (abs(down.position.x - thumbX) > grabRadiusPx) {
+                            return@awaitEachGesture
+                        }
+
+                        // Wait for intentional horizontal drag (vertical scrolls pass cleanly through!)
+                        val dragStart = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ ->
+                            change.consume()
+                        } ?: return@awaitEachGesture
+
+                        isGrabbed = true
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        emitForX(dragStart.position.x)
+                        try {
+                            horizontalDrag(dragStart.id) { change ->
+                                change.consume()
+                                emitForX(change.position.x)
+                            }
+                        } finally {
+                            isGrabbed = false
+                        }
+                    }
+                }
+                .drawBehind {
+                    val pad = 12.dp.toPx()
+                    val usableW = (size.width - pad * 2f).coerceAtLeast(1f)
+                    val cy = size.height * 0.5f
+                    val trackH = 4.dp.toPx()
+                    val trackR = CornerRadius(trackH * 0.5f, trackH * 0.5f)
+                    val thumbX = pad + usableW * fraction
+
+                    // Inactive track
+                    drawRoundRect(
+                        color = PrismColors.Surface3,
+                        topLeft = Offset(pad, cy - trackH * 0.5f),
+                        size = Size(usableW, trackH),
+                        cornerRadius = trackR
+                    )
+                    // Active neon track (Aurora rainbow gradient when rainbow mode is active)
+                    if (thumbX > pad) {
+                        if (rainbow) {
+                            drawRoundRect(
+                                brush = if (locked) PrismColors.AuroraRainbowLockedBrush else PrismColors.AuroraRainbowBrush,
+                                topLeft = Offset(pad, cy - trackH * 0.5f),
+                                size = Size(thumbX - pad, trackH),
+                                cornerRadius = trackR
+                            )
+                        } else {
+                            drawRoundRect(
+                                color = activeColor,
+                                topLeft = Offset(pad, cy - trackH * 0.5f),
+                                size = Size(thumbX - pad, trackH),
+                                cornerRadius = trackR
+                            )
+                        }
+                    }
+                    // Default tick mark
+                    if (tickFraction >= 0f) {
+                        val tx = pad + usableW * tickFraction
+                        drawLine(
+                            color = TickMarkColor,
+                            start = Offset(tx, cy - 6.dp.toPx()),
+                            end = Offset(tx, cy + 6.dp.toPx()),
+                            strokeWidth = 1.5.dp.toPx()
+                        )
+                    }
+                    val thumbColor = if (rainbow) {
+                        if (locked) PrismColors.TextSecondary else PrismColors.TextPrimary
+                    } else activeColor
+                    // Soft neon thumb halo (expands when actively grabbed, hidden when locked)
+                    if (!locked) {
+                        drawCircle(
+                            color = (if (rainbow) PrismColors.SystemViolet else accent).copy(alpha = if (isGrabbed) 0.36f else 0.24f),
+                            radius = (if (isGrabbed) 16.dp else 12.dp).toPx(),
+                            center = Offset(thumbX, cy)
+                        )
+                    }
+                    // Crisp thumb core
+                    drawCircle(
+                        color = thumbColor,
+                        radius = (if (isGrabbed) 8.5.dp else 7.dp).toPx(),
+                        center = Offset(thumbX, cy)
                     )
                 }
-            }
-            Slider(
-                value = snapped.toFloat(),
-                onValueChange = { raw ->
-                    val next = (min + ((raw - min) / step).roundToInt() * step).coerceIn(min, max)
-                    if (next != snapped) {
-                        if (defaultValue != null && next == defaultValue) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        }
-                        onValueChange(next)
-                    }
-                },
-                valueRange = min.toFloat()..max.toFloat(),
-                colors = SliderDefaults.colors(
-                    thumbColor = accent,
-                    activeTrackColor = accent,
-                    inactiveTrackColor = PrismColors.Surface3
-                ),
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
+        )
 
         Text(
             text = hint,
@@ -500,7 +705,7 @@ fun PrismToggleRow(
     }
 }
 
-/** Glowing horizontal level meter with optional reference notch. */
+/** Glowing horizontal level meter using drawWithCache (zero per-frame Brush allocations). */
 @Composable
 fun PrismMeterBar(
     label: String,
@@ -527,29 +732,34 @@ fun PrismMeterBar(
             )
         }
         Spacer(Modifier.height(6.dp))
-        Canvas(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(height)
                 .clip(CircleShape)
-                .background(PrismColors.Surface2)
-        ) {
-            val fillW = size.width * fraction.coerceIn(0f, 1f)
-            if (fillW > 0f) {
-                drawRect(
-                    brush = Brush.horizontalGradient(listOf(color.copy(alpha = 0.65f), color)),
-                    size = size.copy(width = fillW.coerceAtLeast(size.height))
-                )
-            }
-            if (referenceFraction != null) {
-                val rx = size.width * referenceFraction.coerceIn(0f, 1f)
-                drawLine(
-                    color = PrismColors.TextPrimary.copy(alpha = 0.85f),
-                    start = Offset(rx, 0f),
-                    end = Offset(rx, size.height),
-                    strokeWidth = 1.5.dp.toPx()
-                )
-            }
-        }
+                .background(PrismColors.Surface2, CircleShape)
+                .drawWithCache {
+                    val brush = Brush.horizontalGradient(listOf(color.copy(alpha = 0.65f), color))
+                    val strokePx = 1.5.dp.toPx()
+                    onDrawBehind {
+                        val fillW = size.width * fraction.coerceIn(0f, 1f)
+                        if (fillW > 0f) {
+                            drawRect(
+                                brush = brush,
+                                size = size.copy(width = fillW.coerceAtLeast(size.height))
+                            )
+                        }
+                        if (referenceFraction != null) {
+                            val rx = size.width * referenceFraction.coerceIn(0f, 1f)
+                            drawLine(
+                                color = MeterRefColor,
+                                start = Offset(rx, 0f),
+                                end = Offset(rx, size.height),
+                                strokeWidth = strokePx
+                            )
+                        }
+                    }
+                }
+        )
     }
 }

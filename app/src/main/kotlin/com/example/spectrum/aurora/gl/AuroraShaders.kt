@@ -5,10 +5,10 @@ import java.util.Locale
 /**
  * Clean, single-responsibility GLSL shaders for "$$$ Royal - Mashup (197)" (Aurora).
  *
- * Compatible with OpenGL ES 3.0 (half-float `RGBA16F` FBOs & `GL_REPEAT`) and ES 2.0 fallback:
- *  - Explicit `[0.0, 2.0]` clamp in [WARP_FRAGMENT] prevents negative feedback accumulation in floating-point FBOs
- *    so OLED blacks stay pure zero while preserving 16-bit smooth trail gradients.
- *  - Single unified [COMPOSITE_FRAGMENT] replaces the three legacy duplicated comp shaders.
+ *  - [WARP_FRAGMENT] strictly clamps feedback to `[0.0, 1.0]` so RGBA8 and optional RGBA16F FBOs
+ *    behave identically with deep OLED blacks and zero runaway HDR saturation.
+ *  - [COMPOSITE_FRAGMENT] applies balanced OLED gain and a smooth highlight roll-off shoulder so
+ *    overlapping aurora ribbons stay vividly colored and distinct instead of clipping to flat white.
  */
 object AuroraShaders {
 
@@ -31,7 +31,6 @@ object AuroraShaders {
     /**
      * Royal 197 reaction-diffusion warp pass:
      * `ret = tex(uv + (1/w, 0)) + tex(uv + (0, 1/w)) - tex((uv - 0.5)*0.9 + 0.5) - uTrailSub`
-     * Note: Both offsets intentionally use `uTexSize.z` (`1.0 / texWidth`), matching the canonical MilkDrop preset.
      */
     const val WARP_FRAGMENT =
         PRECISION +
@@ -45,7 +44,7 @@ object AuroraShaders {
             "  vec3 ret = texture2D(uMain, vUv + o1).xyz\n" +
             "           + texture2D(uMain, vUv + o2).xyz\n" +
             "           - texture2D(uMain, (vUv - 0.5) * 0.9 + 0.5).xyz;\n" +
-            "  ret = clamp(ret - uTrailSub, 0.0, 1.5);\n" +
+            "  ret = clamp(ret - uTrailSub, 0.0, 1.0);\n" +
             "  gl_FragColor = vec4(ret, 1.0);\n" +
             "}\n"
 
@@ -75,8 +74,8 @@ object AuroraShaders {
             "}\n"
 
     /**
-     * Unified Kaleidoscope + BloomHalo + Warmth final compositor.
-     * `uMainWeight` is `2.0` normally (canonical Royal 197) or `0.0` when soloing `BloomHalo` alone.
+     * OLED-calibrated Kaleidoscope + BloomHalo compositor with smooth highlight shoulder so
+     * individual aurora elements remain clearly legible even during energetic choruses.
      */
     const val COMPOSITE_FRAGMENT =
         PRECISION +
@@ -93,10 +92,11 @@ object AuroraShaders {
             "  vec2 m = vec2(1.0 - uv.x, 1.0 - uv.y);\n" +
             "  float k = 0.5 * uMirror;\n" +
             "  vec3 crisp = (texture2D(uMain, uv).xyz * (1.0 - k) + texture2D(uMain, m).xyz * k) * uMainWeight;\n" +
-            "  vec3 halo  = (texture2D(uBlur3, uv).xyz * (1.0 - k) + texture2D(uBlur3, m).xyz * k) * (4.0 * uGlow);\n" +
+            "  vec3 halo  = (texture2D(uBlur3, uv).xyz * (1.0 - k) + texture2D(uBlur3, m).xyz * k) * (2.2 * uGlow);\n" +
             "  vec3 ret = (crisp + halo) * uBright;\n" +
             "  ret.r *= (1.0 + uWarmth);\n" +
             "  ret.b *= (1.0 - uWarmth);\n" +
+            "  ret = ret / (vec3(1.0) + ret * 0.42);\n" +
             "  gl_FragColor = vec4(clamp(ret, 0.0, 1.0), 1.0);\n" +
             "}\n"
 

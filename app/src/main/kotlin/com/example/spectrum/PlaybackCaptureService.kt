@@ -1,5 +1,6 @@
 package com.example.spectrum
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -42,7 +44,7 @@ class PlaybackCaptureService : Service() {
         fun stop(context: Context) {
             try {
                 context.stopService(Intent(context, PlaybackCaptureService::class.java))
-            } catch (ignored: Exception) {
+            } catch (_: Exception) {
             }
             PlaybackCaptureHub.markStopped()
         }
@@ -86,25 +88,23 @@ class PlaybackCaptureService : Service() {
     }
 
     private fun startForegroundCompat() {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val ch = NotificationChannel(CHANNEL_ID, "16-bit Audio Capture", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "Active while Prysm uses optional 16-bit playback audio capture."
-                setShowBadge(false)
-            }
-            nm.createNotificationChannel(ch)
+        val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        val ch = NotificationChannel(CHANNEL_ID, "16-bit Audio Capture", NotificationManager.IMPORTANCE_LOW).apply {
+            description = "Active while Prysm uses optional 16-bit playback audio capture."
+            setShowBadge(false)
         }
+        nm.createNotificationChannel(ch)
         val stopIntent = PendingIntent.getService(
             this,
             0,
             Intent(this, PlaybackCaptureService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val openIntent = PendingIntent.getActivity(
             this,
             1,
-            Intent(this, HelpActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            ChooserActivity.createIntent(this, ChooserActivity.TAB_SYSTEM),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val notif = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_media_play)
@@ -124,6 +124,11 @@ class PlaybackCaptureService : Service() {
 
     private fun startCapture(resultCode: Int, data: Intent) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            PlaybackCaptureHub.markStopped("RECORD_AUDIO permission not granted")
+            stopSelf()
+            return
+        }
         stopCapture()
         try {
             val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
@@ -195,15 +200,17 @@ class PlaybackCaptureService : Service() {
 
     private fun stopCapture(reason: String = "off (using 8-bit Visualizer)") {
         running = false
+        // Stop first so any blocking read() wakes immediately, join reader, then release native AudioRecord safely
+        val rec = recorder
+        recorder = null
+        try { rec?.stop() } catch (_: Exception) {}
         val t = reader
         reader = null
         if (t != null && t !== Thread.currentThread()) {
-            try { t.join(500) } catch (ignored: InterruptedException) {}
+            try { t.join(500) } catch (_: InterruptedException) {}
         }
-        try { recorder?.stop() } catch (ignored: Exception) {}
-        try { recorder?.release() } catch (ignored: Exception) {}
-        recorder = null
-        try { projection?.stop() } catch (ignored: Exception) {}
+        try { rec?.release() } catch (_: Exception) {}
+        try { projection?.stop() } catch (_: Exception) {}
         projection = null
         PlaybackCaptureHub.markStopped(reason)
     }

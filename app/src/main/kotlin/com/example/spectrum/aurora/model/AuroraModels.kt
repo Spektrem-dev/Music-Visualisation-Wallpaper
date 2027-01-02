@@ -287,8 +287,8 @@ data class AuroraPatch(val routes: List<Route>) {
             Starter(
                 key = "native_groove",
                 label = "Native Groove",
-                summary = "Kick pulses Beat Zoom, Hi-Hat shimmers Core Ribbon, Bass breathes Outer Span, Mids shift Middle Hue, Energy lifts Halo Glow.",
-                encoded = "kick=beat_zoom:2;hi_hat=core_shimmer:1;bass=outer_span:2;mids=middle_color:1;energy=halo_glow:1"
+                summary = "Subtle, clean accents: Kick gently pulses Beat Zoom, Bass breathes Outer Span, Energy softly warms Halo Glow.",
+                encoded = "kick=beat_zoom:1;bass=outer_span:1;energy=halo_glow:1"
             ),
             Starter(
                 key = "cinematic_build",

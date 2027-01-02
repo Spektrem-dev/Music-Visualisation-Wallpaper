@@ -184,9 +184,10 @@ class RenderThread(
             }
 
             if (!wasVisible) {
-                state.onShown()
+                val pcmOnResume = PlaybackCaptureHub.active
+                state.onShown(pcmActive = pcmOnResume)
                 engine.resetToModernIdle()
-                if (!PlaybackCaptureHub.active) {
+                if (!pcmOnResume) {
                     startAudioPoller()
                 }
                 wasVisible = true
@@ -444,9 +445,9 @@ internal class RenderLoopState(
     var idle: Boolean = true
     var musicPollNs: Long = 0L
 
-    fun onShown() {
+    fun onShown(pcmActive: Boolean = false) {
         captureOn = true
-        visualizerActive = true
+        visualizerActive = !pcmActive
         governor.wake()
         musicPollNs = 0L
     }

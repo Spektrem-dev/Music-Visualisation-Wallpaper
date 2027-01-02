@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Dark mode defaults for Prysm Switch widget -->
+    <color name="widget_accent_default">#38BDF8</color>
+    <color name="widget_sub_default">#9090A8</color>
+</resources>

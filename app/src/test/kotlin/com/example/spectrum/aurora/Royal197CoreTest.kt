@@ -1,8 +1,11 @@
 package com.example.spectrum.aurora
 
+import com.example.spectrum.aurora.engine.AuroraEngine
 import com.example.spectrum.aurora.engine.AuroraModulator
 import com.example.spectrum.aurora.engine.Royal197Core
+import com.example.spectrum.aurora.model.AURORA_FFT_SIZE
 import com.example.spectrum.aurora.model.AURORA_WAVE_SAMPLES
+import com.example.spectrum.aurora.model.AuroraConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -155,9 +158,55 @@ class Royal197CoreTest {
         )
         assertFalse(core.warpMeshUvs.any { !it.isFinite() })
 
-        // Center vertex (row 12, col 16 on 32x24 grid) should sit very close to (0.5, 0.5)
-        val centerIdx = (12 * (Royal197Core.MESH_W + 1) + 16) * 2
+        // Center vertex should sit very close to (0.5, 0.5)
+        val centerRow = Royal197Core.MESH_H / 2
+        val centerCol = Royal197Core.MESH_W / 2
+        val centerIdx = (centerRow * (Royal197Core.MESH_W + 1) + centerCol) * 2
         assertEquals(0.5f, core.warpMeshUvs[centerIdx], 0.01f)
         assertEquals(0.5f, core.warpMeshUvs[centerIdx + 1], 0.01f)
+    }
+
+    @Test
+    fun idleModeShedsOuterAndCoreRibbonsAndDimsScene() {
+        val engine = AuroraEngine()
+        val config = AuroraConfig()
+        val silence = FloatArray(AURORA_FFT_SIZE)
+        val music = FloatArray(AURORA_FFT_SIZE) { i -> (0.55 * sin(2.0 * PI * 90.0 * i / 44100.0)).toFloat() }
+
+        // Settle into deep idle for 6 seconds
+        repeat(360) {
+            engine.spectrum.updateFloats(silence, 44100, 60.0)
+            engine.step(
+                dt = 1.0 / 60.0,
+                activeFps = 24,
+                aspectX = 0.45,
+                aspectY = 1.0,
+                config = config,
+                respectDirectorBus = false
+            )
+        }
+
+        assertFalse("OuterRibbon should be shed in deep idle", engine.core.ribbons[0].shouldDraw)
+        assertTrue("MiddleRibbon should remain as sole serene idle filament", engine.core.ribbons[1].shouldDraw)
+        assertFalse("CoreRibbon should be shed in deep idle", engine.core.ribbons[2].shouldDraw)
+        assertTrue("Idle brightness should stay dim (< 0.30), got ${engine.sceneBrightness}", engine.sceneBrightness < 0.30f)
+        assertTrue("Idle mirror reflection should relax (< 0.35), got ${engine.kaleidoscopeMirror}", engine.kaleidoscopeMirror < 0.35f)
+
+        // Resume active music and verify all 3 ribbons smoothly return
+        repeat(60) {
+            engine.spectrum.updateFloats(music, 44100, 60.0)
+            engine.step(
+                dt = 1.0 / 60.0,
+                activeFps = 60,
+                aspectX = 0.45,
+                aspectY = 1.0,
+                config = config,
+                respectDirectorBus = false
+            )
+        }
+
+        assertTrue("OuterRibbon should re-activate during music", engine.core.ribbons[0].shouldDraw)
+        assertTrue("MiddleRibbon should stay active during music", engine.core.ribbons[1].shouldDraw)
+        assertTrue("CoreRibbon should re-activate during music", engine.core.ribbons[2].shouldDraw)
     }
 }

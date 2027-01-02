@@ -96,10 +96,25 @@ data class AuroraTelemetry(
 /**
  * Process-local hub holding the latest [AuroraTelemetry] emitted by whichever Aurora engine is visible
  * (in-app Live Stage when Aurora Studio is open, or home-screen AuroraRenderThread).
+ *
+ * Tracks active UI observers so the home-screen wallpaper skips telemetry object allocations when
+ * nobody is inspecting Studio/Director.
  */
 object AuroraTelemetryHub {
+    private val observerCount = java.util.concurrent.atomic.AtomicInteger(0)
+
     @Volatile var latest: AuroraTelemetry = AuroraTelemetry()
         private set
+
+    val hasObservers: Boolean get() = observerCount.get() > 0
+
+    fun acquireObserver() {
+        observerCount.incrementAndGet()
+    }
+
+    fun releaseObserver() {
+        observerCount.updateAndGet { cur -> if (cur > 0) cur - 1 else 0 }
+    }
 
     fun publish(snapshot: AuroraTelemetry) {
         latest = snapshot

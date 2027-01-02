@@ -17,7 +17,7 @@ enum class SpectrumStyle(val key: String, val label: String, val shaderMode: Flo
 /** Idle animation style when no music is playing. */
 enum class IdleStyle(val key: String, val label: String, val summary: String) {
     MODERN("modern", "Modern", "Calm, low-key spectrum movement centered on the horizon."),
-    LEGACY("legacy", "Legacy", "Classic Spektrem squiggly ribbon waving organically across the screen.");
+    LEGACY("legacy", "Legacy", "Classic Spectrum squiggly ribbon waving organically across the screen.");
 
     companion object {
         fun fromKey(key: String?): IdleStyle =
@@ -51,10 +51,10 @@ enum class SpectrumTheme(
 /** Immutable configuration for the rebuilt Spektrem wallpaper. */
 data class SpectrumConfig(
     val style: SpectrumStyle = SpectrumStyle.BARS,
-    val idleStyle: IdleStyle = IdleStyle.MODERN,
+    val idleStyle: IdleStyle = IdleStyle.LEGACY,
     val theme: SpectrumTheme = SpectrumTheme.ICE,
-    val barCount: Int = 48,
-    val heightPct: Int = 72,
+    val barCount: Int = 64,
+    val heightPct: Int = 70,
     val smoothnessPct: Int = 60,
     val glowPct: Int = 35,
     val showPeaks: Boolean = true,
@@ -81,7 +81,7 @@ data class SpectrumConfig(
 /** Settings shared by the wallpaper service and the Spektrem settings screen (same process, SharedPreferences). */
 object TuningStore {
     const val FILE = "spectrum_tuning"
-    private const val KEY_VERSION = "v3_minimal_rebuild"
+    private const val KEY_VERSION = "v4_legacy64_defaults"
 
     val DEFAULTS = SpectrumConfig()
 

@@ -65,6 +65,7 @@ open class SpectrumWallpaperService : WallpaperService() {
         override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
             super.onSurfaceChanged(holder, format, width, height)
             spectrum?.setSurfaceSize(width, height)
+            aurora?.setSurfaceSize(width, height)
         }
 
         override fun onSurfaceDestroyed(holder: SurfaceHolder) {

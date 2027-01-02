@@ -9,6 +9,8 @@ import com.example.spectrum.aurora.model.AuroraDirectorBus
 import com.example.spectrum.aurora.model.AuroraOrganId
 import com.example.spectrum.aurora.model.AuroraPatch
 import com.example.spectrum.aurora.model.AuroraTelemetry
+import com.example.spectrum.aurora.model.AuroraTelemetryHub
+import com.example.spectrum.aurora.model.AuroraTraceRecorder
 import com.example.spectrum.aurora.model.WarpFieldSnapshot
 import kotlin.math.exp
 
@@ -27,17 +29,19 @@ class AuroraEngine {
     private var cachedPatchRaw: String = ""
     private var cachedPatch: AuroraPatch = AuroraPatch.EMPTY
 
-    private var activityBlend: Double = 0.0
+    /** Smooth `0.0` (idle) .. `1.0` (active music) activity blend. */
+    var activityBlend: Double = 0.0
+        private set
     var simTimeSec: Double = 0.0
         private set
 
     // Frame outputs read directly by AuroraGlRenderer
-    var trailSubtract: Float = 0.40f; private set
-    var bloomHaloGlow: Float = 1.0f; private set
+    var trailSubtract: Float = 0.416f; private set
+    var bloomHaloGlow: Float = 0.75f; private set
     var kaleidoscopeMirror: Float = 1.0f; private set
-    var rotatingVeilOpacityScale: Float = 1.0f; private set
+    var rotatingVeilOpacityScale: Float = 1.1f; private set
     var warmthShift: Float = 0.0f; private set
-    var sceneBrightness: Float = 1.0f; private set
+    var sceneBrightness: Float = 0.80f; private set
 
     var warpFieldEnabled: Boolean = true; private set
     var rotatingVeilEnabled: Boolean = true; private set
@@ -73,19 +77,30 @@ class AuroraEngine {
             cachedPatch = AuroraPatch.parse(config.patchEncoded)
         }
 
+        // Only run the second Hann 6-band FFT when instruments, Studio UI, or trace recording need it
+        spectrum.computeSixBands = cachedPatch.isNotEmpty ||
+            AuroraTelemetryHub.hasObservers ||
+            AuroraTraceRecorder.recording
+
         val tempoScale = tempo.update(spectrum.band3Db, safeDt, spectrum.isIdle)
-        instruments.update(
-            band6Db = spectrum.band6Db,
-            band6RiseDb = spectrum.band6RiseDb,
-            band3Db = spectrum.band3Db,
-            silent = !spectrum.isSounding,
-            dt = safeDt,
-            bpm = tempo.bpm,
-            kickSensPct = config.kickSensitivityPct,
-            snareSensPct = config.snareSensitivityPct,
-            hatSensPct = config.hatSensitivityPct,
-            consumeBusTriggers = respectDirectorBus
-        )
+        val needInstrumentStep = !spectrum.isIdle ||
+            AuroraTelemetryHub.hasObservers ||
+            AuroraTraceRecorder.recording
+
+        if (needInstrumentStep) {
+            instruments.update(
+                band6Db = spectrum.band6Db,
+                band6RiseDb = spectrum.band6RiseDb,
+                band3Db = spectrum.band3Db,
+                silent = !spectrum.isSounding,
+                dt = safeDt,
+                bpm = tempo.bpm,
+                kickSensPct = config.kickSensitivityPct,
+                snareSensPct = config.snareSensitivityPct,
+                hatSensPct = config.hatSensitivityPct,
+                consumeBusTriggers = respectDirectorBus
+            )
+        }
 
         val mods = modulator.evaluate(
             patch = cachedPatch,
@@ -94,9 +109,9 @@ class AuroraEngine {
             reduceMotion = reduceMotion
         )
 
-        // Smooth wake / idle activity blend (fast 160ms wake, calm 1.1s settle into idle)
+        // Smooth wake / idle activity blend (fast 180ms wake, calm 1.25s settle into serene idle)
         val activityTarget = if (spectrum.silentSeconds < 0.35) 1.0 else 0.0
-        val activityRate = if (activityTarget > activityBlend) 6.2 else 0.9
+        val activityRate = if (activityTarget > activityBlend) 5.5 else 0.8
         activityBlend += (activityTarget - activityBlend) * (1.0 - exp(-safeDt * activityRate))
 
         val idleSpeed = config.idleSpeedPct / 100.0
@@ -134,8 +149,8 @@ class AuroraEngine {
             justWoke = spectrum.justWokeFromQuiet
         )
 
-        // 2. Step 32x24 radial zoom + swirl feedback mesh (compensated for 30/60/90 fps)
-        val fpsComp = (60.0 / activeFps.coerceIn(15, 144)).coerceIn(0.5, 2.0)
+        // 2. Step 24x18 radial zoom + swirl feedback mesh (compensated for 24/30/60/90 fps)
+        val fpsComp = (60.0 / activeFps.coerceIn(15, 144)).coerceIn(0.5, 2.5)
         val outwardFlow = if (warpFieldEnabled) speedFactor * tempoScale * fpsComp * mods.flowDriftMul else 0.0
         core.computeWarpMesh(
             aspectX = aspectX,
@@ -147,9 +162,9 @@ class AuroraEngine {
             swirlMul = if (warpFieldEnabled) mods.swirlCurlMul else 0.0
         )
 
-        // 3. Step the 3 portrait-fitted, anti-smear aurora ribbons
-        // Note: waveSpeed is NOT multiplied by fpsComp because xs/ys integrate across 512 points inside one frame
+        // 3. Step portrait-fitted ribbons (during idle, sheds Outer & Core ribbons to leave 1 serene strand)
         val baseRibbonSpeed = (config.ribbonSpeedPct / 100.0) * speedFactor * tempoScale
+        val bypassIdleShed = respectDirectorBus && AuroraDirectorBus.soloOrgan != null
         core.computeRibbons(
             wave512 = spectrum.wave512,
             simTime = simTimeSec,
@@ -159,22 +174,30 @@ class AuroraEngine {
             baseSpeedGain = baseRibbonSpeed,
             globalSpanScale = config.ribbonSpanPct / 100.0,
             mods = mods,
-            activeCheck = ::organOn
+            activeCheck = ::organOn,
+            activityBlend = activityBlend,
+            bypassIdleShedding = bypassIdleShed
         )
 
-        // 4. Resolve final shader uniforms
-        val baseTrailSub = 0.50f - 0.002f * config.trailsPct
-        trailSubtract = (baseTrailSub + mods.trailSubDelta).coerceIn(0.24f, 0.55f)
+        // 4. Resolve final shader uniforms (calm, clean idle attenuation on trails, halo & mirror)
+        val idleTrailExtra = (0.035 * (1.0 - activityBlend)).toFloat()
+        val baseTrailSub = 0.50f - 0.002f * config.trailsPct + idleTrailExtra
+        trailSubtract = (baseTrailSub + mods.trailSubDelta).coerceIn(0.28f, 0.58f)
+
+        val idleHaloScale = (0.45 + 0.55 * activityBlend).toFloat()
         bloomHaloGlow = if (bloomHaloEnabled) {
-            ((config.glowPct / 100f) * mods.haloGlowMul).coerceIn(0f, 3.5f)
+            ((config.glowPct / 100f) * mods.haloGlowMul * idleHaloScale).coerceIn(0f, 2.5f)
         } else 0f
+
+        val idleMirrorScale = (0.25 + 0.75 * activityBlend).toFloat()
         kaleidoscopeMirror = if (kaleidoscopeEnabled) {
-            ((config.mirrorPct / 100f) + mods.mirrorMixDelta).coerceIn(0f, 1f)
+            (((config.mirrorPct / 100f) + mods.mirrorMixDelta) * idleMirrorScale).coerceIn(0f, 1f)
         } else 0f
+
         rotatingVeilOpacityScale = (config.veilPct / 100f).coerceIn(0f, 2f)
         warmthShift = mods.warmthShift
         sceneBrightness = ((config.brightPct / 100f) * brightFactor.toFloat() * mods.sceneBrightnessMul)
-            .coerceIn(0.08f, 1.85f)
+            .coerceIn(0.04f, 1.45f)
     }
 
     /** Creates an immutable [AuroraTelemetry] snapshot for UI display, trace recording, or AI Snapshot export. */
@@ -190,7 +213,7 @@ class AuroraEngine {
         val instArr = FloatArray(instruments.values.size) { instruments.values[it].toFloat() }
         val b3 = FloatArray(3) { spectrum.band3Db[it].toFloat() }
         val b6 = FloatArray(6) { spectrum.band6Db[it].toFloat() }
-        val fpsComp = (60.0 / activeFps.coerceIn(15, 144)).coerceIn(0.5, 2.0)
+        val fpsComp = (60.0 / activeFps.coerceIn(15, 144)).coerceIn(0.5, 2.5)
 
         val attrs = ArrayList<String>(modulator.modifiers.attributions.size + 2)
         if (core.ribbons[0].snapshot.wasCrispnessCapped) {

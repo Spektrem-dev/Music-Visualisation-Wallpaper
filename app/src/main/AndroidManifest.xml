@@ -56,9 +56,6 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <meta-data
-                android:name="android.app.shortcuts"
-                android:resource="@xml/shortcuts" />
         </activity>
 
         <!-- No screen: the picker's gear icon opens the settings of the mode that is on -->
@@ -87,13 +84,14 @@
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
-        <!-- 1x1 widget: says which look a tap switches to, switches instantly -->
+        <!-- Single 2x2 Unicode Braille switching widget: toggles Spectrum <-> Aurora instantly -->
         <receiver
             android:name=".SwitchWidgetProvider"
             android:exported="true"
             android:label="@string/widget_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.example.spectrum.ACTION_TOGGLE_WALLPAPER" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"

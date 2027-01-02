@@ -14,19 +14,21 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * Modernized OpenGL ES 3.0 (with ES 2.0 fallback) renderer for Aurora ("$$$ Royal - Mashup (197)").
+ * High-performance OpenGL ES 3.0 (with ES 2.0 fallback) renderer for Aurora ("$$$ Royal - Mashup (197)").
  *
- * Key upgrades over legacy RoyalRenderer:
- *  - Zero per-frame `glGetUniformLocation` calls (every uniform location cached once at [init]).
- *  - GPU-resident VBOs/IBO (`GL_ARRAY_BUFFER` / `GL_ELEMENT_ARRAY_BUFFER`) for quad, mesh, and ribbons.
- *  - Optional `RGBA16F` half-float FBOs on OpenGL ES 3.0 for silky, zero-banding OLED trails, with automatic
- *    completeness verification and transparent fallback to `RGBA8`.
- *  - `GL_REPEAT` texture wrap on ES 3.0 NPOT feedback textures, matching Butterchurn 2.6.7's `mainSampler`.
- *  - First-class Organ Enable / Solo rendering support (`OuterRibbon`, `MiddleRibbon`, `CoreRibbon`,
- *    `WarpField`, `RotatingVeil`, `CenterAnchor`, `BloomHalo`, `Kaleidoscope`).
+ * Mobile tile-GPU performance architecture:
+ *  - Zero per-frame `glGetUniformLocation` calls (every uniform cached once at [init]).
+ *  - Zero CPU↔GPU pipeline stalls: dynamic VBOs (`meshUvVbo`, packed `ribbonPosVbo/ColVbo`, packed
+ *    `overlayPosVbo/ColVbo`) are orphaned once per frame via `glBufferData(null, GL_STREAM_DRAW)` and
+ *    uploaded in a single contiguous call before issuing draw calls.
+ *  - Hardware-native `RGBA8` FBOs by default (2× lower memory bandwidth vs `RGBA16F`), optional `RGBA16F`.
+ *  - Short-edge offscreen resolution cap + ES 3.0 `glInvalidateFramebuffer` to eliminate unnecessary
+ *    Adreno/Mali DRAM tile loads.
+ *  - 2 crisp sub-pixel ribbon passes instead of 4 fat overlapping passes (50% less overdraw + clearer ribbons).
  */
 class AuroraGlRenderer(private val isGles3Context: Boolean = true) {
 
@@ -35,6 +37,10 @@ class AuroraGlRenderer(private val isGles3Context: Boolean = true) {
         private const val ATTR_COLOR = 1
         private const val ATTR_UV = 2
         private const val TRACE_FRAMES = 5
+
+        private const val MAX_RIBBON_VERTS = Royal197Core.SMOOTH_POINTS * 3
+        private const val MAX_OVERLAY_VERTS = 12 // 6 veil + 6 center anchor
+        private val COLOR_ATTACHMENT_0 = intArrayOf(GLES20.GL_COLOR_ATTACHMENT0)
     }
 
     private class RenderTarget(val w: Int, val h: Int, val tex: Int, val fbo: Int, val halfFloat: Boolean)
@@ -48,6 +54,7 @@ class AuroraGlRenderer(private val isGles3Context: Boolean = true) {
     var usingHalfFloat: Boolean = false; private set
 
     private var lastScale = 0f
+    private var lastMaxShortEdge = 0
     private var lastWantHalfFloat = false
     private var tracedFrames = 0
 
@@ -95,12 +102,14 @@ class AuroraGlRenderer(private val isGles3Context: Boolean = true) {
     private var overlayColVbo = 0
 
     // Direct staging buffers (allocated once, zero GC churn)
+    private val meshUvByteSize = (Royal197Core.MESH_W + 1) * (Royal197Core.MESH_H + 1) * 2 * 4
     private val meshUvBuf: FloatBuffer = directFloats((Royal197Core.MESH_W + 1) * (Royal197Core.MESH_H + 1) * 2)
-    private val ribbonPosBuf: FloatBuffer = directFloats(Royal197Core.SMOOTH_POINTS * 2)
-    private val ribbonColBuf: FloatBuffer = directFloats(Royal197Core.SMOOTH_POINTS * 4)
-    private val overlayPosBuf: FloatBuffer = directFloats(8 * 2)
-    private val overlayColBuf: FloatBuffer = directFloats(8 * 4)
-    private val tmpArr = FloatArray(32)
+    private val ribbonPosBuf: FloatBuffer = directFloats(MAX_RIBBON_VERTS * 2)
+    private val ribbonColBuf: FloatBuffer = directFloats(MAX_RIBBON_VERTS * 4)
+    private val ribbonOffsets = IntArray(3)
+    private val ribbonCounts = IntArray(3)
+    private val overlayPosBuf: FloatBuffer = directFloats(MAX_OVERLAY_VERTS * 2)
+    private val overlayColBuf: FloatBuffer = directFloats(MAX_OVERLAY_VERTS * 4)
 
     private fun directFloats(count: Int): FloatBuffer =
         ByteBuffer.allocateDirect(count * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
@@ -148,7 +157,6 @@ class AuroraGlRenderer(private val isGles3Context: Boolean = true) {
         overlayPosVbo = ids[6]
         overlayColVbo = ids[7]
 
-        // 1. Fullscreen quad VBO
         val quadBuf = directFloats(8).apply {
             put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f))
             position(0)
@@ -156,7 +164,6 @@ class AuroraGlRenderer(private val isGles3Context: Boolean = true) {
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, quadVbo)
         GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, 8 * 4, quadBuf, GLES20.GL_STATIC_DRAW)
 
-        // 2. Static 32x24 mesh positions + indices
         val w = Royal197Core.MESH_W
         val h = Royal197Core.MESH_H
         val meshPosBuf = directFloats((w + 1) * (h + 1) * 2)
@@ -169,10 +176,10 @@ class AuroraGlRenderer(private val isGles3Context: Boolean = true) {
         }
         meshPosBuf.position(0)
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, meshPosVbo)
-        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, (w + 1) * (h + 1) * 2 * 4, meshPosBuf, GLES20.GL_STATIC_DRAW)
+        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, meshUvByteSize, meshPosBuf, GLES20.GL_STATIC_DRAW)
 
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, meshUvVbo)
-        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, (w + 1) * (h + 1) * 2 * 4, null, GLES20.GL_DYNAMIC_DRAW)
+        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, meshUvByteSize, null, GLES20.GL_STREAM_DRAW)
 
         val idxBuf: ShortBuffer = ByteBuffer.allocateDirect(w * h * 6 * 2).order(ByteOrder.nativeOrder()).asShortBuffer()
         val stride = w + 1
@@ -189,15 +196,14 @@ class AuroraGlRenderer(private val isGles3Context: Boolean = true) {
         GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, meshIdxIbo)
         GLES20.glBufferData(GLES20.GL_ELEMENT_ARRAY_BUFFER, w * h * 6 * 2, idxBuf, GLES20.GL_STATIC_DRAW)
 
-        // 3. Streaming ribbon & overlay VBOs
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, ribbonPosVbo)
-        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, Royal197Core.SMOOTH_POINTS * 2 * 4, null, GLES20.GL_DYNAMIC_DRAW)
+        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, MAX_RIBBON_VERTS * 2 * 4, null, GLES20.GL_STREAM_DRAW)
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, ribbonColVbo)
-        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, Royal197Core.SMOOTH_POINTS * 4 * 4, null, GLES20.GL_DYNAMIC_DRAW)
+        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, MAX_RIBBON_VERTS * 4 * 4, null, GLES20.GL_STREAM_DRAW)
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, overlayPosVbo)
-        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, 8 * 2 * 4, null, GLES20.GL_DYNAMIC_DRAW)
+        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, MAX_OVERLAY_VERTS * 2 * 4, null, GLES20.GL_STREAM_DRAW)
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, overlayColVbo)
-        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, 8 * 4 * 4, null, GLES20.GL_DYNAMIC_DRAW)
+        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, MAX_OVERLAY_VERTS * 4 * 4, null, GLES20.GL_STREAM_DRAW)
 
         GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0)
         GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, 0)
@@ -205,20 +211,40 @@ class AuroraGlRenderer(private val isGles3Context: Boolean = true) {
 
     /**
      * Ensures offscreen ping-pong and 3-level Gaussian blur render targets match [width], [height],
-     * [renderScale], and [preferHalfFloat].
+     * [renderScale], [maxShortEdge], and [preferHalfFloat].
      */
-    fun ensureSize(width: Int, height: Int, renderScale: Float, preferHalfFloat: Boolean) {
+    fun ensureSize(
+        width: Int,
+        height: Int,
+        renderScale: Float,
+        preferHalfFloat: Boolean,
+        maxShortEdge: Int = 540
+    ) {
         if (width <= 0 || height <= 0) return
         val allowHf = preferHalfFloat && isGles3Context && !AuroraDiagnostics.isStageDisabled("halffloat")
-        if (width == surfaceW && height == surfaceH && renderScale == lastScale && allowHf == lastWantHalfFloat && texX > 0) {
+        if (width == surfaceW &&
+            height == surfaceH &&
+            renderScale == lastScale &&
+            maxShortEdge == lastMaxShortEdge &&
+            allowHf == lastWantHalfFloat &&
+            texX > 0
+        ) {
             return
         }
         surfaceW = width
         surfaceH = height
         lastScale = renderScale
+        lastMaxShortEdge = maxShortEdge
         lastWantHalfFloat = allowHf
-        texX = max(16, (width * renderScale).toInt() and 1.inv())
-        texY = max(16, (height * renderScale).toInt() and 1.inv())
+
+        val shortEdge = min(width, height).toFloat()
+        val cappedScale = if (shortEdge * renderScale > maxShortEdge) {
+            maxShortEdge.toFloat() / shortEdge
+        } else {
+            renderScale
+        }
+        texX = max(16, (width * cappedScale).toInt() and 1.inv())
+        texY = max(16, (height * cappedScale).toInt() and 1.inv())
         aspectX = if (texY > texX) texX.toDouble() / texY else 1.0
         aspectY = if (texX > texY) texY.toDouble() / texX else 1.0
 
@@ -253,7 +279,8 @@ class AuroraGlRenderer(private val isGles3Context: Boolean = true) {
     private fun blurSizeY(ratio: Float): Int = 4 * floor((max(texY * ratio, 16f) + 3f) / 4f).toInt()
 
     /**
-     * Executes all 5 passes of the Royal 197 pipeline from the current state of [engine].
+     * Executes all 5 passes of the Royal 197 pipeline from the current state of [engine] with zero
+     * mid-frame VBO stalls.
      */
     fun renderFrame(engine: AuroraEngine, respectDirectorSolo: Boolean = true) {
         val prev = prevTarget ?: return
@@ -263,9 +290,7 @@ class AuroraGlRenderer(private val isGles3Context: Boolean = true) {
         // 1. Reaction-Diffusion Warp Pass (prev -> target)
         mark("warp")
         GLES20.glDisable(GLES20.GL_BLEND)
-        bindTarget(target)
-        GLES20.glClearColor(0f, 0f, 0f, 1f)
-        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        bindTargetDiscard(target)
 
         if (engine.warpFieldEnabled) {
             meshUvBuf.position(0)
@@ -279,8 +304,10 @@ class AuroraGlRenderer(private val isGles3Context: Boolean = true) {
             GLES20.glUniform1f(uWarpTrailSub, engine.trailSubtract)
 
             bindVboAttrib(meshPosVbo, ATTR_POS, 2)
+            // Orphan before upload so the driver never stalls waiting on previous frame's warp draw
             GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, meshUvVbo)
-            GLES20.glBufferSubData(GLES20.GL_ARRAY_BUFFER, 0, engine.core.warpMeshUvs.size * 4, meshUvBuf)
+            GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, meshUvByteSize, null, GLES20.GL_STREAM_DRAW)
+            GLES20.glBufferSubData(GLES20.GL_ARRAY_BUFFER, 0, meshUvByteSize, meshUvBuf)
             GLES20.glEnableVertexAttribArray(ATTR_UV)
             GLES20.glVertexAttribPointer(ATTR_UV, 2, GLES20.GL_FLOAT, false, 0, 0)
 
@@ -293,11 +320,16 @@ class AuroraGlRenderer(private val isGles3Context: Boolean = true) {
             )
             GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, 0)
             GLES20.glDisableVertexAttribArray(ATTR_UV)
+        } else {
+            GLES20.glClearColor(0f, 0f, 0f, 1f)
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         }
 
-        // 2. 3-Stage Separable Gaussian Blur Pyramid (computed BEFORE drawing current-frame ribbons, matching MilkDrop)
+        // 2. 3-Stage Separable Gaussian Blur Pyramid (skipped completely if glow == 0)
         mark("blur")
-        val wantBlur = engine.bloomHaloEnabled && !AuroraDiagnostics.isStageDisabled("blur")
+        val wantBlur = engine.bloomHaloEnabled &&
+            engine.bloomHaloGlow > 0.01f &&
+            !AuroraDiagnostics.isStageDisabled("blur")
         if (wantBlur) {
             renderBlurLevel(0, target, texX, texY)
             val bv0 = blurV[0]!!
@@ -306,27 +338,59 @@ class AuroraGlRenderer(private val isGles3Context: Boolean = true) {
             renderBlurLevel(2, bv1, bv1.w, bv1.h)
         }
 
-        // 3. Overlay Pass on target FBO: RotatingVeil -> 3 Aurora Ribbons -> CenterAnchor
-        bindTarget(target)
+        // 3. Overlay Pass on target FBO: packed RotatingVeil + CenterAnchor, and packed active Ribbons
+        bindTargetKeep(target)
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFuncSeparate(
             GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA,
             GLES20.GL_ZERO, GLES20.GL_ONE
         )
 
-        if (engine.rotatingVeilEnabled && engine.rotatingVeilOpacityScale > 0.01f && !AuroraDiagnostics.isStageDisabled("veil")) {
+        val drawVeil = engine.rotatingVeilEnabled &&
+            engine.rotatingVeilOpacityScale > 0.01f &&
+            !AuroraDiagnostics.isStageDisabled("veil")
+        val drawAnchor = engine.centerAnchorEnabled && !AuroraDiagnostics.isStageDisabled("anchor")
+
+        // Upload both overlay shapes (veil + center anchor) in ONE VBO orphan/upload before drawing
+        var veilVerts = 0
+        var anchorOffset = 0
+        var anchorVerts = 0
+        if (drawVeil || drawAnchor) {
+            overlayPosBuf.position(0)
+            overlayColBuf.position(0)
+            if (drawVeil) {
+                veilVerts = packRotatingVeil(engine.core.rotatingVeilAngleRad, engine.rotatingVeilOpacityScale)
+            }
+            anchorOffset = veilVerts
+            if (drawAnchor) {
+                anchorVerts = packCenterAnchor()
+            }
+            val totalOverlayVerts = veilVerts + anchorVerts
+            overlayPosBuf.position(0)
+            overlayColBuf.position(0)
+
+            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, overlayPosVbo)
+            GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, totalOverlayVerts * 2 * 4, null, GLES20.GL_STREAM_DRAW)
+            GLES20.glBufferSubData(GLES20.GL_ARRAY_BUFFER, 0, totalOverlayVerts * 2 * 4, overlayPosBuf)
+
+            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, overlayColVbo)
+            GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, totalOverlayVerts * 4 * 4, null, GLES20.GL_STREAM_DRAW)
+            GLES20.glBufferSubData(GLES20.GL_ARRAY_BUFFER, 0, totalOverlayVerts * 4 * 4, overlayColBuf)
+        }
+
+        if (drawVeil && veilVerts > 0) {
             mark("veil")
-            drawRotatingVeil(engine.core.rotatingVeilAngleRad, engine.rotatingVeilOpacityScale)
+            drawOverlaySlice(0, veilVerts)
         }
 
         if (!AuroraDiagnostics.isStageDisabled("ribbons")) {
             mark("ribbons")
-            drawRibbons(engine)
+            drawRibbonsPacked(engine)
         }
 
-        if (engine.centerAnchorEnabled && !AuroraDiagnostics.isStageDisabled("anchor")) {
+        if (drawAnchor && anchorVerts > 0) {
             mark("anchor")
-            drawCenterAnchor()
+            drawOverlaySlice(anchorOffset, anchorVerts)
         }
 
         // 4. Kaleidoscope + BloomHalo Composite Pass -> Screen
@@ -344,7 +408,7 @@ class AuroraGlRenderer(private val isGles3Context: Boolean = true) {
         GLES20.glUniform1f(uCompBright, engine.sceneBrightness)
         GLES20.glUniform1f(uCompWarmth, engine.warmthShift)
         val soloHaloOnly = respectDirectorSolo && AuroraDirectorBus.soloOrgan == AuroraOrganId.BLOOM_HALO
-        GLES20.glUniform1f(uCompMainWeight, if (soloHaloOnly) 0f else 2f)
+        GLES20.glUniform1f(uCompMainWeight, if (soloHaloOnly) 0f else 1.45f)
 
         bindVboAttrib(quadVbo, ATTR_POS, 2)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
@@ -363,7 +427,7 @@ class AuroraGlRenderer(private val isGles3Context: Boolean = true) {
     private fun renderBlurLevel(level: Int, src: RenderTarget, srcW: Int, srcH: Int) {
         val h = blurH[level]!!
         val v = blurV[level]!!
-        bindTarget(h)
+        bindTargetDiscard(h)
         GLES20.glUseProgram(blurHProg)
         bindTexture(0, src.tex)
         GLES20.glUniform1i(uBlurHTex, 0)
@@ -371,7 +435,7 @@ class AuroraGlRenderer(private val isGles3Context: Boolean = true) {
         bindVboAttrib(quadVbo, ATTR_POS, 2)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
-        bindTarget(v)
+        bindTargetDiscard(v)
         GLES20.glUseProgram(blurVProg)
         bindTexture(0, h.tex)
         GLES20.glUniform1i(uBlurVTex, 0)
@@ -382,7 +446,7 @@ class AuroraGlRenderer(private val isGles3Context: Boolean = true) {
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
 
-    private fun drawRotatingVeil(angleRad: Double, opacityScale: Float) {
+    private fun packRotatingVeil(angleRad: Double, opacityScale: Float): Int {
         val sides = 4
         val cx = 2.0 * 0.25 - 1.0
         val cy = -2.0 * 0.75 + 1.0
@@ -390,105 +454,95 @@ class AuroraGlRenderer(private val isGles3Context: Boolean = true) {
         val centerAlpha = (0.10f * opacityScale).coerceIn(0f, 0.45f)
         val cornerAlpha = (0.20f * opacityScale).coerceIn(0f, 0.65f)
 
-        overlayPosBuf.position(0)
-        overlayColBuf.position(0)
         overlayPosBuf.put(cx.toFloat()).put(cy.toFloat())
         overlayColBuf.put(0f).put(0f).put(0f).put(centerAlpha)
-
         for (j in 0..sides) {
             val a = angleRad + j * 2.0 * PI / sides + PI / 4.0
-            // True Butterchurn shape coordinates: aspectY on X, unscaled Y so portrait veil isn't squashed
             overlayPosBuf.put((cx + rad * cos(a) * aspectY).toFloat())
             overlayPosBuf.put((cy + rad * sin(a)).toFloat())
             overlayColBuf.put(0f).put(0f).put(0f).put(cornerAlpha)
         }
-        overlayPosBuf.position(0)
-        overlayColBuf.position(0)
-
-        GLES20.glUseProgram(colorProg)
-        GLES20.glUniform2f(uColorOffset, 0f, 0f)
-        uploadAndBindOverlay(sides + 2)
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_FAN, 0, sides + 2)
-        GLES20.glDisableVertexAttribArray(ATTR_COLOR)
+        return sides + 2
     }
 
-    private fun drawRibbons(engine: AuroraEngine) {
-        GLES20.glUseProgram(colorProg)
-        GLES20.glLineWidth(1f)
-        val ox = 2f / texX
-        val oy = 2f / texY
-        val count = Royal197Core.SMOOTH_POINTS
+    private fun packCenterAnchor(): Int {
+        val rx = 0.05f * aspectY.toFloat()
+        val ry = 0.05f * aspectX.toFloat()
+        overlayPosBuf.put(0f).put(0f)
+        overlayPosBuf.put(-rx).put(0f)
+        overlayPosBuf.put(0f).put(-ry)
+        overlayPosBuf.put(rx).put(0f)
+        overlayPosBuf.put(0f).put(ry)
+        overlayPosBuf.put(-rx).put(0f)
 
-        for (ribbon in engine.core.ribbons) {
-            if (!ribbon.snapshot.enabled) continue
-            ribbonPosBuf.position(0)
-            ribbonPosBuf.put(ribbon.smoothPos, 0, count * 2)
-            ribbonPosBuf.position(0)
-
-            ribbonColBuf.position(0)
-            ribbonColBuf.put(ribbon.smoothCol, 0, count * 4)
-            ribbonColBuf.position(0)
-
-            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, ribbonPosVbo)
-            GLES20.glBufferSubData(GLES20.GL_ARRAY_BUFFER, 0, count * 2 * 4, ribbonPosBuf)
-            GLES20.glEnableVertexAttribArray(ATTR_POS)
-            GLES20.glVertexAttribPointer(ATTR_POS, 2, GLES20.GL_FLOAT, false, 0, 0)
-
-            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, ribbonColVbo)
-            GLES20.glBufferSubData(GLES20.GL_ARRAY_BUFFER, 0, count * 4 * 4, ribbonColBuf)
-            GLES20.glEnableVertexAttribArray(ATTR_COLOR)
-            GLES20.glVertexAttribPointer(ATTR_COLOR, 4, GLES20.GL_FLOAT, false, 0, 0)
-
-            // MilkDrop thick=1: 4 sub-pixel/1-pixel offset passes from GPU-resident VBO
-            for (pass in 0 until 4) {
-                val dx = if (pass == 1 || pass == 3) ox else 0f
-                val dy = if (pass == 2 || pass == 3) oy else 0f
-                GLES20.glUniform2f(uColorOffset, dx, dy)
-                GLES20.glDrawArrays(GLES20.GL_LINE_STRIP, 0, count)
-            }
-        }
-        GLES20.glDisableVertexAttribArray(ATTR_COLOR)
-    }
-
-    private fun drawCenterAnchor() {
-        val ay = aspectY.toFloat()
-        val ax = aspectX.toFloat()
-        // Isotropic diamond around center
-        val rx = 0.05f * ay
-        val ry = 0.05f * ax
-        tmpArr[0] = 0f;  tmpArr[1] = 0f
-        tmpArr[2] = -rx; tmpArr[3] = 0f
-        tmpArr[4] = 0f;  tmpArr[5] = -ry
-        tmpArr[6] = rx;  tmpArr[7] = 0f
-        tmpArr[8] = 0f;  tmpArr[9] = ry
-        tmpArr[10] = -rx; tmpArr[11] = 0f
-
-        overlayPosBuf.position(0)
-        overlayPosBuf.put(tmpArr, 0, 12)
-        overlayPosBuf.position(0)
-
-        overlayColBuf.position(0)
         overlayColBuf.put(0f).put(0f).put(0f).put(3f / 32f)
         repeat(5) { overlayColBuf.put(0f).put(0f).put(0f).put(0f) }
-        overlayColBuf.position(0)
+        return 6
+    }
 
+    private fun drawOverlaySlice(startVertex: Int, count: Int) {
         GLES20.glUseProgram(colorProg)
         GLES20.glUniform2f(uColorOffset, 0f, 0f)
-        uploadAndBindOverlay(6)
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_FAN, 0, 6)
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, overlayPosVbo)
+        GLES20.glEnableVertexAttribArray(ATTR_POS)
+        GLES20.glVertexAttribPointer(ATTR_POS, 2, GLES20.GL_FLOAT, false, 0, 0)
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, overlayColVbo)
+        GLES20.glEnableVertexAttribArray(ATTR_COLOR)
+        GLES20.glVertexAttribPointer(ATTR_COLOR, 4, GLES20.GL_FLOAT, false, 0, 0)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_FAN, startVertex, count)
         GLES20.glDisableVertexAttribArray(ATTR_COLOR)
     }
 
-    private fun uploadAndBindOverlay(vertexCount: Int) {
-        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, overlayPosVbo)
-        GLES20.glBufferSubData(GLES20.GL_ARRAY_BUFFER, 0, vertexCount * 2 * 4, overlayPosBuf)
+    /**
+     * Packs all active ribbons into ONE orphaned GPU upload per frame (zero mid-frame pipeline stalls!)
+     * and draws 2 crisp diagonal sub-pixel passes for clean, readable aurora filaments.
+     */
+    private fun drawRibbonsPacked(engine: AuroraEngine) {
+        val pts = Royal197Core.SMOOTH_POINTS
+        var totalVerts = 0
+        var activeCount = 0
+
+        ribbonPosBuf.position(0)
+        ribbonColBuf.position(0)
+        for (ribbon in engine.core.ribbons) {
+            if (!ribbon.shouldDraw) continue
+            ribbonOffsets[activeCount] = totalVerts
+            ribbonCounts[activeCount] = pts
+            ribbonPosBuf.put(ribbon.smoothPos, 0, pts * 2)
+            ribbonColBuf.put(ribbon.smoothCol, 0, pts * 4)
+            totalVerts += pts
+            activeCount++
+        }
+        if (activeCount == 0) return
+
+        ribbonPosBuf.position(0)
+        ribbonColBuf.position(0)
+
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, ribbonPosVbo)
+        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, totalVerts * 2 * 4, null, GLES20.GL_STREAM_DRAW)
+        GLES20.glBufferSubData(GLES20.GL_ARRAY_BUFFER, 0, totalVerts * 2 * 4, ribbonPosBuf)
         GLES20.glEnableVertexAttribArray(ATTR_POS)
         GLES20.glVertexAttribPointer(ATTR_POS, 2, GLES20.GL_FLOAT, false, 0, 0)
 
-        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, overlayColVbo)
-        GLES20.glBufferSubData(GLES20.GL_ARRAY_BUFFER, 0, vertexCount * 4 * 4, overlayColBuf)
+        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, ribbonColVbo)
+        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, totalVerts * 4 * 4, null, GLES20.GL_STREAM_DRAW)
+        GLES20.glBufferSubData(GLES20.GL_ARRAY_BUFFER, 0, totalVerts * 4 * 4, ribbonColBuf)
         GLES20.glEnableVertexAttribArray(ATTR_COLOR)
         GLES20.glVertexAttribPointer(ATTR_COLOR, 4, GLES20.GL_FLOAT, false, 0, 0)
+
+        GLES20.glUseProgram(colorProg)
+        GLES20.glLineWidth(1f)
+        val ox = 1.5f / texX
+        val oy = 1.5f / texY
+
+        // 2 crisp diagonal offset passes (50% less overdraw and sharper filaments than 4-pass)
+        for (pass in 0 until 2) {
+            GLES20.glUniform2f(uColorOffset, if (pass == 1) ox else 0f, if (pass == 1) oy else 0f)
+            for (r in 0 until activeCount) {
+                GLES20.glDrawArrays(GLES20.GL_LINE_STRIP, ribbonOffsets[r], ribbonCounts[r])
+            }
+        }
+        GLES20.glDisableVertexAttribArray(ATTR_COLOR)
     }
 
     private fun bindVboAttrib(vbo: Int, attr: Int, size: Int) {
@@ -502,13 +556,22 @@ class AuroraGlRenderer(private val isGles3Context: Boolean = true) {
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex)
     }
 
-    private fun bindTarget(rt: RenderTarget) {
+    /** Binds [rt] and discards previous contents on ES 3.0 tile GPUs to avoid DRAM tile load bandwidth. */
+    private fun bindTargetDiscard(rt: RenderTarget) {
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, rt.fbo)
+        GLES20.glViewport(0, 0, rt.w, rt.h)
+        if (isGles3Context) {
+            GLES30.glInvalidateFramebuffer(GLES20.GL_FRAMEBUFFER, 1, COLOR_ATTACHMENT_0, 0)
+        }
+    }
+
+    private fun bindTargetKeep(rt: RenderTarget) {
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, rt.fbo)
         GLES20.glViewport(0, 0, rt.w, rt.h)
     }
 
     private fun clearTarget(rt: RenderTarget) {
-        bindTarget(rt)
+        bindTargetDiscard(rt)
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
     }
@@ -519,7 +582,6 @@ class AuroraGlRenderer(private val isGles3Context: Boolean = true) {
                 w = w,
                 h = h,
                 internalFormat = GLES30.GL_RGBA16F,
-                format = GLES20.GL_RGBA,
                 type = GLES30.GL_HALF_FLOAT,
                 wrapMode = wrapMode,
                 halfFloat = true
@@ -530,7 +592,6 @@ class AuroraGlRenderer(private val isGles3Context: Boolean = true) {
             w = w,
             h = h,
             internalFormat = GLES20.GL_RGBA,
-            format = GLES20.GL_RGBA,
             type = GLES20.GL_UNSIGNED_BYTE,
             wrapMode = wrapMode,
             halfFloat = false
@@ -541,7 +602,6 @@ class AuroraGlRenderer(private val isGles3Context: Boolean = true) {
         w: Int,
         h: Int,
         internalFormat: Int,
-        format: Int,
         type: Int,
         wrapMode: Int,
         halfFloat: Boolean
@@ -554,9 +614,8 @@ class AuroraGlRenderer(private val isGles3Context: Boolean = true) {
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, wrapMode)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, wrapMode)
-        // Clear any pre-existing GL error before probing RGBA16F completeness
         while (GLES20.glGetError() != GLES20.GL_NO_ERROR) { /* drain */ }
-        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, internalFormat, w, h, 0, format, type, null)
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, internalFormat, w, h, 0, GLES20.GL_RGBA, type, null)
         if (GLES20.glGetError() != GLES20.GL_NO_ERROR) {
             GLES20.glDeleteTextures(1, intArrayOf(tex), 0)
             return null

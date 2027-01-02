@@ -13,27 +13,29 @@ import kotlin.math.sqrt
 import kotlin.math.tanh
 
 /**
- * Pure-Kotlin mathematical core of "$$$ Royal - Mashup (197)" (Aurora), upgraded for portrait phones:
- *  1. Unwarped real-time beat volume detector (`q3`) with floor-clamped EMA baseline + [wakeEnvelope]
+ * Pure-Kotlin mathematical core of "$$$ Royal - Mashup (197)" (Aurora), refined for portrait OLED phones:
+ *  1. Unwarped real-time beat volume detector (`q3`) with asymmetric baseline recovery + wakeEnvelope
  *     ramp so post-silence flashes and 300x zoom spikes are impossible.
  *  2. Portrait-fit ribbon coordinate mapping so all three aurora ribbons (`80%`, `48%`, `20%` spans)
- *     fill the phone screen cleanly without clipping 44% off the left and right edges.
- *  3. Anti-smear / anti-fold `AuroraRibbonPhysics`: soft-knee `tanh` bass ceiling + per-vertex phase
- *     step coherence limit (`MAX_PHASE_STEP`) so loud drops stay razor-crisp instead of scribbling mud.
- *  4. Isotropic `32x24` `WarpField` mesh and `RotatingVeil` angle (`0.2 * q1`).
+ *     fill the phone screen cleanly without clipping off the left/right edges.
+ *  3. Clean, readable density (`256 -> 511` cubic-smoothed vertices per ribbon, `24x18` warp mesh)
+ *     with soft-knee `tanh` bass ceiling and per-vertex phase step limiter so individual ribbons stay
+ *     crisp, distinct, and easy to follow instead of scribbling into dense bright noise.
+ *  4. Minimal idle shedding: as audio transitions to idle, Outer and Core ribbons smoothly fade out
+ *     and skip CPU/GPU work entirely, leaving one serene slow-drifting Middle ribbon.
  */
 class Royal197Core {
 
     companion object {
-        const val MESH_W = 32
-        const val MESH_H = 24
-        const val RAW_POINTS = AURORA_WAVE_SAMPLES
-        const val SMOOTH_POINTS = RAW_POINTS * 2 - 1 // 1023 cubic-interpolated vertices per ribbon
+        const val MESH_W = 24
+        const val MESH_H = 18
+        const val RAW_POINTS = 256
+        const val SMOOTH_POINTS = RAW_POINTS * 2 - 1 // 511 cubic-interpolated vertices per ribbon
 
         private const val BASE_WARP = 0.00052
-        private const val MAX_PHASE_STEP = 0.88      // Prevents > pi/3 adjacent vertex jumps (no diamond folding)
-        private const val VOL_BASELINE_FLOOR = 4.0   // Neutral silence (1+1+1)^2 = 9.0; prevents near-zero divide
-        private const val MAX_RAW_RATIO = 5.5
+        private const val MAX_PHASE_STEP = 0.62      // Smooth continuous curve steps (no hatched folding)
+        private const val VOL_BASELINE_FLOOR = 4.0   // Neutral silence (1+1+1)^2 = 9.0
+        private const val MAX_RAW_RATIO = 4.5
 
         private val R_FREQ = doubleArrayOf(1.22, 1.322, 1.622)
         private val G_FREQ = doubleArrayOf(1.307, 1.5407, 1.2407)
@@ -44,7 +46,13 @@ class Royal197Core {
             AuroraOrganId.CORE_RIBBON
         )
 
-        /** MilkDrop's cubic SmoothWave interpolator (`512 -> 1023` vertices). */
+        /** Smooth cubic Hermite ramp (`0..1`). */
+        private fun smoothstep(edge0: Double, edge1: Double, x: Double): Double {
+            val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0.0, 1.0)
+            return t * t * (3.0 - 2.0 * t)
+        }
+
+        /** MilkDrop's cubic SmoothWave interpolator (`256 -> 511` vertices). */
         fun smoothRibbon(
             rawPos: FloatArray,
             rawCol: FloatArray,
@@ -87,15 +95,19 @@ class Royal197Core {
     class RibbonBuffer(val index: Int, val organId: AuroraOrganId) {
         var xs: Double = 0.0
         var ys: Double = 0.0
+        var activeAlpha: Float = 1f
         val rawPos = FloatArray(RAW_POINTS * 2)
         val rawCol = FloatArray(RAW_POINTS * 4)
         val smoothPos = FloatArray(SMOOTH_POINTS * 2)
         val smoothCol = FloatArray(SMOOTH_POINTS * 4)
         var snapshot = RibbonOrganSnapshot(organId)
 
+        val shouldDraw: Boolean get() = snapshot.enabled && activeAlpha >= 0.02f
+
         fun reset() {
             xs = 0.0
             ys = 0.0
+            activeAlpha = 1f
         }
     }
 
@@ -163,8 +175,6 @@ class Royal197Core {
             baselinePrimed = true
             ratio = 1.0
         } else {
-            // Measure beat ratio against prior baseline before updating, and recover downward faster (0.5s)
-            // so back-to-back beats stay crisp after loud accents while upward drift stays steady (1.0s).
             ratio = (vol / maxOf(volBaseline, VOL_BASELINE_FLOOR)).coerceIn(0.25, MAX_RAW_RATIO)
             val tau = if (clampedVol < volBaseline) 0.50 else 1.00
             val alpha = 1.0 - exp(-realDt.coerceIn(0.004, 0.1) / tau)
@@ -194,7 +204,7 @@ class Royal197Core {
         val u = 8.77 + 3.0 * cos(1.113 * n + 7.0)
         val g = 10.54 + 3.0 * cos(1.233 * n + 3.0)
         val a = 11.49 + 4.0 * cos(0.933 * n + 5.0)
-        val effectivePulse = (beatZoomQ3 + extraBeatZoom).coerceIn(0.25, 8.0)
+        val effectivePulse = (beatZoomQ3 + extraBeatZoom).coerceIn(0.25, 6.0)
         val wAmt = 0.0035 * BASE_WARP * swirlMul
 
         var k = 0
@@ -204,7 +214,7 @@ class Royal197Core {
                 val p = col.toDouble() / MESH_W * 2.0 - 1.0
                 val rad = sqrt(p * p * aspectX * aspectX + r * r * aspectY * aspectY)
                 val zoomTerm = (1.0 + beatPulseGain * (effectivePulse - 1.0)).coerceAtLeast(0.1)
-                val zoom = (1.0 + 0.05 * zoomTerm * rad * outwardFlow).coerceAtLeast(0.25)
+                val zoom = (1.0 + 0.045 * zoomTerm * rad * outwardFlow).coerceAtLeast(0.25)
                 val invZoom = 1.0 / zoom
 
                 var uCoord = 0.5 * p * aspectX * invZoom + 0.5
@@ -226,7 +236,10 @@ class Royal197Core {
     }
 
     /**
-     * Generates all three portrait-fitted, cubic-smoothed aurora ribbons (`1023` vertices each).
+     * Generates portrait-fitted, cubic-smoothed aurora ribbons (`511` vertices per active ribbon).
+     *
+     * During idle ([activityBlend] -> `0.0`), Outer and Core ribbons smoothly fade out and skip
+     * computation entirely (unless explicitly soloed), leaving a single serene Middle ribbon.
      */
     fun computeRibbons(
         wave512: FloatArray,
@@ -237,18 +250,40 @@ class Royal197Core {
         baseSpeedGain: Double,
         globalSpanScale: Double,
         mods: AuroraModulator.OrganModifiers,
-        activeCheck: (AuroraOrganId) -> Boolean
+        activeCheck: (AuroraOrganId) -> Boolean,
+        activityBlend: Double = 1.0,
+        bypassIdleShedding: Boolean = false
     ) {
         val cappedBassAtt = softLimitBass(rawBassAtt, crispnessCap)
         val cappedBass = softLimitBass(rawBass, crispnessCap)
         val wasCapped = crispnessCap > 1.0 && rawBassAtt > crispnessCap
 
-        // Effective wandering speed across all 3 ribbons
-        val effectiveSpeed = (0.8 * cappedBassAtt * baseSpeedGain * mods.allRibbonSpeedMul).coerceAtLeast(0.0)
+        // Calmer base speed (0.58 vs 0.80) produces cleaner, easier-to-read flowing aurora ribbons
+        val effectiveSpeed = (0.58 * cappedBassAtt * baseSpeedGain * mods.allRibbonSpeedMul).coerceAtLeast(0.0)
+        val waveStride = (AURORA_WAVE_SAMPLES / RAW_POINTS).coerceAtLeast(1)
 
         for (ribbon in ribbons) {
             val idx = ribbon.index
             val enabled = activeCheck(ribbon.organId)
+
+            // Distinct visual hierarchy during music + smooth minimal single-ribbon shedding during idle
+            val alpha = if (!enabled) {
+                0f
+            } else if (bypassIdleShedding) {
+                when (idx) {
+                    0 -> 0.72f
+                    1 -> 0.80f
+                    else -> 0.90f
+                }
+            } else {
+                when (idx) {
+                    0 -> (0.70 * smoothstep(0.15, 0.75, activityBlend)).toFloat()
+                    1 -> (0.48 + 0.32 * activityBlend).toFloat()
+                    else -> (0.88 * smoothstep(0.20, 0.80, activityBlend)).toFloat()
+                }
+            }
+            ribbon.activeAlpha = alpha
+
             val wobbleMul = when (idx) {
                 0 -> mods.outerWobbleMul
                 2 -> mods.coreWobbleMul
@@ -260,8 +295,23 @@ class Royal197Core {
                 else -> mods.coreSpanMul
             }
             val brightMul = if (idx == 2) mods.coreBrightnessMul else 1.0
-            val hueShift = if (idx == 1) mods.middleHueShiftRad else 0.0
 
+            // Skip all CPU trig + smoothing for disabled or fully-faded idle ribbons
+            if (alpha < 0.02f) {
+                ribbon.snapshot = RibbonOrganSnapshot(
+                    organ = ribbon.organId,
+                    enabled = enabled,
+                    speed = effectiveSpeed.toFloat(),
+                    wasCrispnessCapped = wasCapped,
+                    wobbleScale = wobbleMul.toFloat(),
+                    spanScale = spanMul.toFloat(),
+                    brightness = 0f,
+                    hueOffsetRad = 0f
+                )
+                continue
+            }
+
+            val hueShift = if (idx == 1) mods.middleHueShiftRad else 0.0
             val waveScale = 0.004 * wobbleMul
             val yFreq = if (idx == 0) 0.12 else 0.14
             val rF = R_FREQ[idx]
@@ -270,23 +320,29 @@ class Royal197Core {
 
             val rawPos = ribbon.rawPos
             val rawCol = ribbon.rawCol
-            var midR = 0.8f
-            var midG = 0.6f
-            var midB = 0.9f
+            var midR = 0.7f
+            var midG = 0.5f
+            var midB = 0.8f
+
+            // Precompute time-constant red component for this frame
+            val rBase = ((0.45 * sin(rF * simTime + hueShift) + 0.52) * brightMul).coerceIn(0.0, 1.0)
+            val cosTime2 = 0.2 * simTime
+            val cosTime1 = 0.1 * simTime
+            val gTime = gF * simTime + hueShift
+            val bTime = bF * simTime - hueShift * 0.5
 
             for (c in 0 until RAW_POINTS) {
                 val sample = c.toDouble() / (RAW_POINTS - 1)
-                val value2 = wave512[c] * waveScale
+                val value2 = wave512[c * waveStride] * waveScale
                 val v = 1e6 * sample + value2 * cappedBass * 0.1
 
-                // Anti-fold phase-step coherence limiter keeps adjacent points along a smooth curve
                 val dx = (sin(v) * effectiveSpeed * atan(1.51 * v)).coerceIn(-MAX_PHASE_STEP, MAX_PHASE_STEP)
                 val dy = (sin(v) * effectiveSpeed * atan(10.0 * v)).coerceIn(-MAX_PHASE_STEP, MAX_PHASE_STEP)
                 ribbon.xs += dx
                 ribbon.ys += dy
 
-                var x = 0.5 + 0.5 * sin(0.1 * ribbon.xs) * cos(0.2 * simTime + ribbon.xs)
-                var y = 0.5 + 0.5 * sin(yFreq * ribbon.ys) * cos(0.1 * simTime + ribbon.xs)
+                var x = 0.5 + 0.5 * sin(0.1 * ribbon.xs) * cos(cosTime2 + ribbon.xs)
+                var y = 0.5 + 0.5 * sin(yFreq * ribbon.ys) * cos(cosTime1 + ribbon.xs)
 
                 // Canonical Royal 197 nested ribbon boxes (80%, 48%, 20%)
                 x = 0.8 * x + 0.1
@@ -304,25 +360,23 @@ class Royal197Core {
                     y = 0.5 + (y - 0.5) * spanMul
                 }
 
-                val r = ((0.5 * sin(rF * simTime + hueShift) + 0.6) * brightMul).coerceIn(0.0, 1.35)
-                val g = ((0.4 + 0.4 * sin(gF * simTime + 2.0 * y + hueShift)) * brightMul).coerceIn(0.0, 1.35)
-                val b = ((0.4 + 0.4 * sin(bF * simTime + 2.0 * x - hueShift * 0.5)) * brightMul).coerceIn(0.0, 1.35)
+                val g = ((0.38 + 0.38 * sin(gTime + 2.0 * y)) * brightMul).coerceIn(0.0, 1.0)
+                val b = ((0.38 + 0.38 * sin(bTime + 2.0 * x)) * brightMul).coerceIn(0.0, 1.0)
 
                 if (abs(ribbon.xs) > 1000.0) ribbon.xs = 0.0
                 if (abs(ribbon.ys) > 1000.0) ribbon.ys = 0.0
 
-                // Portrait-fit NDC mapping: maps [0..1] directly into [-1..+1] phone screen coordinates
-                // so 100% of OuterRibbon (0.1..0.9 -> -0.8..+0.8) fits inside the portrait screen without clipping.
+                // Portrait-fit NDC mapping [-1..+1]
                 rawPos[2 * c] = (2.0 * x - 1.0).toFloat()
                 rawPos[2 * c + 1] = (-2.0 * y + 1.0).toFloat()
 
-                rawCol[4 * c] = r.toFloat()
+                rawCol[4 * c] = rBase.toFloat()
                 rawCol[4 * c + 1] = g.toFloat()
                 rawCol[4 * c + 2] = b.toFloat()
-                rawCol[4 * c + 3] = 1f
+                rawCol[4 * c + 3] = alpha
 
                 if (c == RAW_POINTS / 2) {
-                    midR = r.toFloat()
+                    midR = rBase.toFloat()
                     midG = g.toFloat()
                     midB = b.toFloat()
                 }
@@ -337,7 +391,7 @@ class Royal197Core {
                 wasCrispnessCapped = wasCapped,
                 wobbleScale = wobbleMul.toFloat(),
                 spanScale = spanMul.toFloat(),
-                brightness = brightMul.toFloat(),
+                brightness = (brightMul * alpha).toFloat(),
                 hueOffsetRad = hueShift.toFloat(),
                 leadR = midR,
                 leadG = midG,

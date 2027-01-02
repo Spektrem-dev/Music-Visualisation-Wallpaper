@@ -13,7 +13,7 @@ import android.content.Intent
  */
 object Wallpapers {
     enum class Kind(val key: String, val label: String) {
-        SPECTRUM("spectrum", "Spektrem"),
+        SPECTRUM("spectrum", "Spectrum"),
         AURORA("aurora", "Aurora");
 
         fun other() = if (this == SPECTRUM) AURORA else SPECTRUM

@@ -85,6 +85,7 @@ private class AuroraPreviewSurfaceController(
     private var viewH = 0
     private var lastNs = 0L
     private var lastTelemetryNs = 0L
+    @Volatile private var cachedReduceMotion = false
 
     val glView: GLSurfaceView = GLSurfaceView(appContext).apply {
         setEGLContextClientVersion(if (supportsEs3) 3 else 2)
@@ -94,20 +95,40 @@ private class AuroraPreviewSurfaceController(
         renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
     }
 
+    private var observerAcquired = false
+
     fun onResume() {
-        audioSource.start()
+        if (!observerAcquired) {
+            observerAcquired = true
+            AuroraTelemetryHub.acquireObserver()
+        }
+        cachedReduceMotion = try {
+            Settings.Global.getFloat(appContext.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        } catch (_: Exception) {
+            false
+        }
         lastNs = System.nanoTime()
         glView.onResume()
+        // Start Visualizer(0) on the GL thread so AudioFlinger Binder IPC never stalls the UI thread
+        glView.queueEvent { audioSource.start() }
     }
 
     fun onPause() {
+        if (observerAcquired) {
+            observerAcquired = false
+            AuroraTelemetryHub.releaseObserver()
+        }
+        glView.queueEvent { audioSource.stop() }
         glView.onPause()
-        audioSource.stop()
     }
 
     fun onDestroy() {
-        audioSource.stop()
+        if (observerAcquired) {
+            observerAcquired = false
+            AuroraTelemetryHub.releaseObserver()
+        }
         glView.queueEvent {
+            audioSource.stop()
             try { renderer?.release() } catch (_: Throwable) {}
             renderer = null
         }
@@ -130,51 +151,58 @@ private class AuroraPreviewSurfaceController(
         val r = renderer ?: return
         if (viewW <= 0 || viewH <= 0) return
 
+        // Pace embedded preview to ~30 fps so the GPU never starves Compose scrolling at 60–120 Hz
+        val targetFrameNs = 33_333_333L
+        val nowBeforeSleep = System.nanoTime()
+        if (lastNs != 0L) {
+            val elapsed = nowBeforeSleep - lastNs
+            if (elapsed < targetFrameNs) {
+                val sleepMs = (targetFrameNs - elapsed) / 1_000_000L
+                if (sleepMs > 1L) {
+                    try { Thread.sleep(sleepMs) } catch (_: InterruptedException) {}
+                }
+            }
+        }
+
         val nowNs = System.nanoTime()
-        val prevNs = if (lastNs == 0L) nowNs - 16_666_667L else lastNs
+        val prevNs = if (lastNs == 0L) nowNs - targetFrameNs else lastNs
         lastNs = nowNs
         val frameMs = ((nowNs - prevNs) / 1e6).coerceIn(1.0, 100.0)
-        val dt = ((nowNs - prevNs) / 1e9).coerceIn(0.004, 0.08)
+        val dt = ((nowNs - prevNs) / 1e9).coerceIn(0.008, 0.08)
         val cfg = latestConfig
 
-        // Embedded preview renders crisply at 75% (or user choice) inside the stage box
-        val scale = AuroraConfigStore.scaleForQuality(cfg.quality).coerceAtLeast(0.65f)
+        // Render preview at 50% scale inside the compact Director stage box for silky UI frame times
+        val scale = AuroraConfigStore.scaleForQuality(cfg.quality).coerceAtMost(0.55f)
         r.ensureSize(viewW, viewH, scale, cfg.halfFloatFbo)
 
         audioSource.pollInto(
             analyzer = engine.spectrum,
             nowNs = nowNs,
             dt = dt,
-            fps = 60.0,
+            fps = 30.0,
             syncDelayMs = cfg.syncDelayMs,
             scenario = AuroraDirectorBus.syntheticScenario
         )
 
-        val reduceMotion = try {
-            Settings.Global.getFloat(appContext.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
-        } catch (_: Exception) {
-            false
-        }
-
         engine.step(
             dt = dt,
-            activeFps = 60,
+            activeFps = 30,
             aspectX = r.aspectX,
             aspectY = r.aspectY,
             config = cfg,
-            reduceMotion = reduceMotion,
+            reduceMotion = cachedReduceMotion,
             respectDirectorBus = true
         )
         r.renderFrame(engine, respectDirectorSolo = true)
 
-        if (AuroraTraceRecorder.recording || nowNs - lastTelemetryNs >= 33_000_000L) {
+        if (AuroraTraceRecorder.recording || nowNs - lastTelemetryNs >= 80_000_000L) {
             lastTelemetryNs = nowNs
             val snap = engine.buildTelemetry(
                 nowMs = System.currentTimeMillis(),
                 sourceLabel = audioSource.sourceLabel,
                 config = cfg,
                 frameMs = frameMs.toFloat(),
-                activeFps = 60,
+                activeFps = 30,
                 effectiveQuality = cfg.quality,
                 usingHalfFloat = r.usingHalfFloat
             )

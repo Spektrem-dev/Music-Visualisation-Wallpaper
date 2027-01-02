@@ -23,7 +23,15 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            // Uses the local debug keystore so "release" can be installed directly from Android Studio's Run button
+            // over an existing debug install without uninstalling or losing wallpaper settings.
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
     compileOptions {

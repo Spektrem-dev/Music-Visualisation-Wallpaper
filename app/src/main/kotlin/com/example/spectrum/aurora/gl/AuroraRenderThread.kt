@@ -19,6 +19,7 @@ import android.provider.Settings
 import android.view.Display
 import android.view.Surface
 import android.view.SurfaceHolder
+import com.example.spectrum.PlaybackCaptureHub
 import com.example.spectrum.QualityGovernor
 import com.example.spectrum.RestGovernor
 import com.example.spectrum.aurora.audio.AuroraAudioSource
@@ -29,16 +30,18 @@ import com.example.spectrum.aurora.model.AuroraTelemetryHub
 import com.example.spectrum.aurora.model.AuroraTraceRecorder
 import com.example.spectrum.aurora.model.SyntheticScenario
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.LockSupport
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
 /**
- * Event-driven OpenGL ES 3.0 render thread for the Aurora live wallpaper.
+ * High-efficiency event-driven OpenGL ES 3.0 render thread for the Aurora live wallpaper.
  *
- *  - Owns EGL 3.0 (with 2.0 fallback), [AuroraGlRenderer], [AuroraEngine], and [AuroraAudioSource].
- *  - Sleeps cleanly with zero GPU and zero audio capture while hidden or after 5 minutes of silence ([RestGovernor]).
- *  - Reacts immediately to settings edits via [SharedPreferences.OnSharedPreferenceChangeListener] and
- *    audio playback wakeups via [AudioManager.AudioPlaybackCallback] instead of constant polling.
+ *  - Zero background telemetry allocations when Studio/Director UI is closed.
+ *  - Caches surface dimensions via [setSurfaceSize] instead of querying EGL every frame.
+ *  - Relies on hardware vsync (`eglSwapInterval(1)`) at native display rates and uses sub-millisecond
+ *    [LockSupport.parkNanos] when pacing down to 24 fps idle or 30/60 fps on 120 Hz panels.
+ *  - Sleeps cleanly with zero GPU and zero audio capture while hidden or after 5 minutes of silence.
  */
 class AuroraRenderThread(
     private val context: Context,
@@ -52,10 +55,19 @@ class AuroraRenderThread(
     @Volatile private var visible = false
     @Volatile private var configDirty = true
     @Volatile private var musicWakeRequested = false
+    @Volatile private var surfaceW = 0
+    @Volatile private var surfaceH = 0
 
     fun setVisible(v: Boolean) = lock.withLock {
         visible = v
         cond.signalAll()
+    }
+
+    fun setSurfaceSize(width: Int, height: Int) {
+        if (width == surfaceW && height == surfaceH) return
+        surfaceW = width
+        surfaceH = height
+        lock.withLock { cond.signalAll() }
     }
 
     fun shutdown() {
@@ -143,7 +155,7 @@ class AuroraRenderThread(
 
         var config = AuroraConfigStore.read(context)
         val qualityGov = QualityGovernor(config.quality)
-        var effectiveQuality = config.quality
+        var effectiveQuality: Int
         var reduceMotion = isReduceMotion()
         var batterySaver = powerMgr?.isPowerSaveMode == true
         var thermalThrottled = isThermalThrottled(powerMgr)
@@ -152,35 +164,50 @@ class AuroraRenderThread(
         var wasVisible = false
         var lastNs = System.nanoTime()
         var envCheckNs = 0L
+        var musicPollNs = 0L
         var telemetryNs = 0L
         var lastSurfaceFps = 0
         var firstFrameLogged = false
 
         while (running) {
-            lock.withLock {
-                while (running && !visible) {
-                    if (wasVisible) {
-                        audioSource.stop()
-                        wasVisible = false
+            if (!visible) {
+                if (wasVisible) {
+                    // Release Visualizer outside the lock so audioserver IPC never blocks the UI thread
+                    audioSource.stop()
+                    wasVisible = false
+                }
+                lock.withLock {
+                    while (running && !visible) {
+                        cond.await()
                     }
-                    cond.await()
                 }
             }
             if (!running) break
 
             if (!wasVisible) {
                 AuroraDiagnostics.markStage("capture")
-                audioSource.start()
-                AuroraDiagnostics.log("audio started: ${audioSource.visualizerStatus} (GLES3=${egl.isGles3})")
+                val initSimOn = AuroraDirectorBus.applyToWallpaper &&
+                    AuroraDirectorBus.syntheticScenario != SyntheticScenario.LIVE_AUDIO
+                if (!PlaybackCaptureHub.active && !initSimOn) {
+                    audioSource.start()
+                    AuroraDiagnostics.log("audio started: ${audioSource.visualizerStatus} (GLES3=${egl.isGles3})")
+                } else {
+                    AuroraDiagnostics.log("audio using 16-bit PCM/sim (GLES3=${egl.isGles3})")
+                }
                 if (firstFrameLogged) AuroraDiagnostics.markStageOk() else AuroraDiagnostics.markStage("loop")
                 wasVisible = true
                 lastNs = System.nanoTime()
+                musicPollNs = 0L
                 engine.reset()
                 restGov.wake()
                 qualityGov.reset(config.quality, config.fps)
-                effectiveQuality = qualityGov.effectiveQuality
                 lastSurfaceFps = 0
                 configDirty = true
+                val initSize = egl.querySize()
+                if (initSize[0] > 0 && initSize[1] > 0) {
+                    surfaceW = initSize[0]
+                    surfaceH = initSize[1]
+                }
             }
 
             val frameStart = System.nanoTime()
@@ -193,7 +220,7 @@ class AuroraRenderThread(
                 config = AuroraConfigStore.read(context)
                 reduceMotion = isReduceMotion()
             }
-            if (frameStart - envCheckNs > 1_000_000_000L) {
+            if (frameStart - envCheckNs > 1_500_000_000L) {
                 envCheckNs = frameStart
                 batterySaver = powerMgr?.isPowerSaveMode == true
                 thermalThrottled = isThermalThrottled(powerMgr)
@@ -205,38 +232,47 @@ class AuroraRenderThread(
                 restGov.wake()
             }
 
-            // Quiet power-saving governor (30s -> release audio, 5m -> sleep)
             val directorSimOn = AuroraDirectorBus.applyToWallpaper &&
                 AuroraDirectorBus.syntheticScenario != SyntheticScenario.LIVE_AUDIO
+            val pcmActive = PlaybackCaptureHub.active
             restGov.update(dt, engine.spectrum.isSounding || directorSimOn)
-            if (restGov.shouldAskIfMusicPlays && audioMgr?.isMusicActive == true) {
-                restGov.wake()
+            // Throttle Binder IPC (isMusicActive) to avoid querying audioserver every frame
+            val pollIntervalNs = if (callbackRegistered) 2_000_000_000L else 500_000_000L
+            if (restGov.shouldAskIfMusicPlays && frameStart - musicPollNs > pollIntervalNs) {
+                musicPollNs = frameStart
+                if (pcmActive || audioMgr?.isMusicActive == true) {
+                    restGov.wake()
+                }
             }
-            if (restGov.captureWanted && !audioSource.captureStarted) {
+            // Only keep Visualizer(0) alive when capture is wanted and neither 16-bit PCM nor sim is active
+            val needVisualizer = restGov.captureWanted && !pcmActive && !directorSimOn
+            if (needVisualizer && !audioSource.captureStarted) {
                 audioSource.start()
-            } else if (!restGov.captureWanted && audioSource.captureStarted) {
+            } else if (!needVisualizer && audioSource.captureStarted) {
                 audioSource.stop()
             }
 
             if (!restGov.drawWanted) {
+                val sleepMs = if (callbackRegistered) 1000L else 500L
                 lock.withLock {
                     if (running && visible && !musicWakeRequested && !configDirty) {
-                        cond.await(500, TimeUnit.MILLISECONDS)
+                        cond.await(sleepMs, TimeUnit.MILLISECONDS)
                     }
                 }
                 lastNs = System.nanoTime()
                 continue
             }
 
+            val isDeepIdle = !engine.spectrum.isSounding && !directorSimOn && engine.activityBlend < 0.04
             val wantedActiveFps = when {
                 config.fps == 90 && displayHz >= 85f -> 90
                 config.fps == 30 -> 30
                 else -> 60
             }
-            val targetFps = if (batterySaver || (!engine.spectrum.isSounding && !directorSimOn && engine.spectrum.silentSeconds > 1.2)) {
-                30
-            } else {
-                wantedActiveFps
+            val targetFps = when {
+                isDeepIdle -> 24
+                batterySaver -> 30
+                else -> wantedActiveFps
             }
             if (targetFps != lastSurfaceFps) {
                 lastSurfaceFps = targetFps
@@ -259,13 +295,23 @@ class AuroraRenderThread(
                 config.quality
             }
 
-            val dims = egl.querySize()
-            if (dims[0] > 0 && dims[1] > 0) {
+            var w = surfaceW
+            var h = surfaceH
+            if (w <= 0 || h <= 0) {
+                val queried = egl.querySize()
+                w = queried[0]
+                h = queried[1]
+                surfaceW = w
+                surfaceH = h
+            }
+
+            if (w > 0 && h > 0) {
                 renderer.ensureSize(
-                    width = dims[0],
-                    height = dims[1],
+                    width = w,
+                    height = h,
                     renderScale = AuroraConfigStore.scaleForQuality(effectiveQuality),
-                    preferHalfFloat = config.halfFloatFbo
+                    preferHalfFloat = config.halfFloatFbo,
+                    maxShortEdge = AuroraConfigStore.maxShortEdgeForQuality(effectiveQuality)
                 )
 
                 val activeScenario = if (AuroraDirectorBus.applyToWallpaper) {
@@ -294,7 +340,10 @@ class AuroraRenderThread(
 
                 renderer.renderFrame(engine, respectDirectorSolo = AuroraDirectorBus.applyToWallpaper)
 
-                if (AuroraTraceRecorder.recording || frameStart - telemetryNs >= 33_000_000L) {
+                // Zero heap allocations while home screen runs in background with Studio closed
+                val needTelemetry = AuroraTraceRecorder.recording ||
+                    (AuroraTelemetryHub.hasObservers && frameStart - telemetryNs >= 50_000_000L)
+                if (needTelemetry) {
                     telemetryNs = frameStart
                     val snap = engine.buildTelemetry(
                         nowMs = System.currentTimeMillis(),
@@ -312,7 +361,7 @@ class AuroraRenderThread(
                 if (!firstFrameLogged) {
                     firstFrameLogged = true
                     AuroraDiagnostics.log(
-                        "first frame ${dims[0]}x${dims[1]} (offscreen ${renderer.texX}x${renderer.texY}, " +
+                        "first frame ${w}x${h} (offscreen ${renderer.texX}x${renderer.texY}, " +
                             "RGBA16F=${renderer.usingHalfFloat})"
                     )
                 }
@@ -323,10 +372,13 @@ class AuroraRenderThread(
                 break
             }
 
-            val frameBudgetNs = 1_000_000_000L / targetFps
-            val remNs = frameBudgetNs - (System.nanoTime() - frameStart)
-            if (remNs > 2_000_000L) {
-                try { sleep((remNs - 1_000_000L) / 1_000_000L) } catch (_: InterruptedException) {}
+            // Only pace manually when targeting below display refresh; at native refresh hardware vsync paces smoothly
+            if (targetFps < displayHz - 2f) {
+                val frameBudgetNs = 1_000_000_000L / targetFps
+                val remNs = frameBudgetNs - (System.nanoTime() - frameStart)
+                if (remNs > 1_500_000L) {
+                    LockSupport.parkNanos(remNs - 500_000L)
+                }
             }
         }
     }
